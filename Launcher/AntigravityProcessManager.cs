@@ -7,6 +7,59 @@ namespace AemeathLauncher;
 
 internal static class AntigravityProcessManager
 {
+    public const string EnsureMaxEventName = @"Local\AemeathAntigravityLauncher_EnsureMax";
+
+    public static EventWaitHandle? OpenOrCreateEnsureMaxEvent()
+    {
+        try
+        {
+            return new EventWaitHandle(false, EventResetMode.AutoReset, EnsureMaxEventName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void SignalPetEnsureMaximize()
+    {
+        try
+        {
+            using var ev = new EventWaitHandle(false, EventResetMode.AutoReset, EnsureMaxEventName);
+            ev.Set();
+        }
+        catch
+        {
+            // 忽略跨进程事件信号异常
+        }
+    }
+
+    public static void ResetLaunchDebugLog(string rootDir)
+    {
+        try
+        {
+            string path = Path.Combine(rootDir, "launch_debug.txt");
+            File.WriteAllText(path, $"[{DateTime.Now:HH:mm:ss.fff}] === Launch start ==={Environment.NewLine}");
+        }
+        catch
+        {
+            // 忽略调试日志异常
+        }
+    }
+
+    public static void LogLaunchDebug(string? rootDir, string message)
+    {
+        if (string.IsNullOrWhiteSpace(rootDir)) return;
+        try
+        {
+            string path = Path.Combine(rootDir, "launch_debug.txt");
+            File.AppendAllText(path, $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // 忽略调试日志异常
+        }
+    }
     public static string? FindExecutablePath(LauncherConfig config, string rootDir)
     {
         if (!string.IsNullOrWhiteSpace(config.AntigravityPath) && File.Exists(config.AntigravityPath))
@@ -148,16 +201,28 @@ internal static class AntigravityProcessManager
             }
 
             int titleLen = NativeMethods.GetWindowTextLength(hWnd);
-            if (titleLen <= 0)
+            bool hasTitle = false;
+            if (titleLen > 0)
             {
-                return true;
+                var sb = new StringBuilder(titleLen + 1);
+                NativeMethods.GetWindowText(hWnd, sb, sb.Capacity);
+                hasTitle = !string.IsNullOrWhiteSpace(sb.ToString());
             }
 
-            var sb = new StringBuilder(titleLen + 1);
-            NativeMethods.GetWindowText(hWnd, sb, sb.Capacity);
-            if (string.IsNullOrWhiteSpace(sb.ToString()))
+            if (!hasTitle)
             {
-                return true;
+                int style = NativeMethods.GetWindowLong(hWnd, NativeMethods.GWL_STYLE);
+                if ((style & NativeMethods.WS_MAXIMIZEBOX) == 0)
+                {
+                    return true;
+                }
+
+                var cls = new StringBuilder(64);
+                NativeMethods.GetClassName(hWnd, cls, cls.Capacity);
+                if (!string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
 
             results.Add(hWnd);
@@ -230,6 +295,12 @@ internal static class AntigravityProcessManager
 
     public static void TryStartPetCompanion(bool enforceMaximizeAfterLaunch = false)
     {
+        if (enforceMaximizeAfterLaunch)
+        {
+            // 先置位跨进程事件：即使旧的 --pet 伴侣进程尚未退出，也能立刻接力触发最大化守护
+            SignalPetEnsureMaximize();
+        }
+
         try
         {
             string? selfExe = Environment.ProcessPath;
@@ -315,12 +386,17 @@ internal static class AntigravityProcessManager
         return true;
     }
 
-    public static void EnsureMaximized(IntPtr hWnd, bool asyncOnly = false)
+    public static void EnsureMaximized(IntPtr hWnd, bool asyncOnly = false, string? debugRoot = null, string? source = null)
     {
         if (hWnd == IntPtr.Zero) return;
         if (IsWindowEffectivelyMaximized(hWnd)) return;
 
-        if (NativeMethods.IsIconic(hWnd))
+        bool wasIconic = NativeMethods.IsIconic(hWnd);
+        bool wasZoomed = NativeMethods.IsZoomed(hWnd);
+        NativeMethods.GetWindowRect(hWnd, out var beforeRect);
+        int style = NativeMethods.GetWindowLong(hWnd, NativeMethods.GWL_STYLE);
+
+        if (wasIconic)
         {
             if (asyncOnly)
             {
@@ -332,33 +408,45 @@ internal static class AntigravityProcessManager
             }
         }
 
-        // 同时发送 WM_SYSCOMMAND/SC_MAXIMIZE，让 Electron 内部 BrowserWindow 状态同步更新并记忆最大化状态
-        NativeMethods.PostMessage(hWnd, NativeMethods.WM_SYSCOMMAND, new IntPtr(NativeMethods.SC_MAXIMIZE), IntPtr.Zero);
-
         if (asyncOnly)
         {
             NativeMethods.ShowWindowAsync(hWnd, NativeMethods.SW_SHOWMAXIMIZED);
+            NativeMethods.PostMessage(hWnd, NativeMethods.WM_SYSCOMMAND, new IntPtr(NativeMethods.SC_MAXIMIZE), IntPtr.Zero);
         }
         else
         {
             NativeMethods.ShowWindow(hWnd, NativeMethods.SW_SHOWMAXIMIZED);
+            if (!NativeMethods.IsZoomed(hWnd))
+            {
+                NativeMethods.PostMessage(hWnd, NativeMethods.WM_SYSCOMMAND, new IntPtr(NativeMethods.SC_MAXIMIZE), IntPtr.Zero);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(debugRoot))
+        {
+            NativeMethods.GetWindowRect(hWnd, out var afterRect);
+            LogLaunchDebug(
+                debugRoot,
+                $"EnsureMaximized[{source ?? "unknown"}] hwnd=0x{hWnd.ToInt64():X} async={asyncOnly} style=0x{style:X8} " +
+                $"before=[{beforeRect.Left},{beforeRect.Top},{beforeRect.Right},{beforeRect.Bottom}](z={wasZoomed},i={wasIconic}) " +
+                $"after=[{afterRect.Left},{afterRect.Top},{afterRect.Right},{afterRect.Bottom}](z={NativeMethods.IsZoomed(hWnd)})");
         }
     }
 
-    public static void PrepareMaximizedBehindSplash(IntPtr hWnd)
+    public static void PrepareMaximizedBehindSplash(IntPtr hWnd, string? debugRoot = null)
     {
-        EnsureMaximized(hWnd, asyncOnly: true);
+        EnsureMaximized(hWnd, asyncOnly: true, debugRoot: debugRoot, source: "splash-poll");
     }
 
-    public static void PrepareAllMaximizedBehindSplash()
+    public static void PrepareAllMaximizedBehindSplash(bool asyncOnly = true, string? debugRoot = null, string? source = null)
     {
         foreach (IntPtr hWnd in FindAllMainWindowHandles())
         {
-            EnsureMaximized(hWnd, asyncOnly: true);
+            EnsureMaximized(hWnd, asyncOnly: asyncOnly, debugRoot: debugRoot, source: source ?? "prepare-all");
         }
     }
 
-    public static void BringToFront(IntPtr hWnd, bool maximize = false)
+    public static void BringToFront(IntPtr hWnd, bool maximize = false, string? debugRoot = null)
     {
         if (hWnd == IntPtr.Zero) return;
 
@@ -366,7 +454,7 @@ internal static class AntigravityProcessManager
         {
             if (!IsWindowEffectivelyMaximized(hWnd))
             {
-                EnsureMaximized(hWnd, asyncOnly: false);
+                EnsureMaximized(hWnd, asyncOnly: false, debugRoot: debugRoot, source: "bring-to-front");
             }
             else
             {

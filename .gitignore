@@ -8,6 +8,7 @@ Launcher/obj/
 # Local runtime config & debug logs (use config.example.json as template)
 config.json
 rail_debug.txt
+launch_debug.txt
 
 # Local historical drafts & rendered preview outputs
 archive/

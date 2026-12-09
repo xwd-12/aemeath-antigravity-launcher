@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly Stopwatch _bootClock = Stopwatch.StartNew();
     private readonly Stopwatch _fadeClock = new();
     private double _fadeDurationMs = 450;
+    private double _lastFadeMaxCheckMs = -1000;
 
     public MainWindow(string rootDir, LauncherConfig config, bool isPreview)
     {
@@ -399,13 +400,16 @@ public partial class MainWindow : Window
             {
                 foreach (IntPtr hWnd in targetHandles)
                 {
-                    AntigravityProcessManager.PrepareMaximizedBehindSplash(hWnd);
+                    AntigravityProcessManager.PrepareMaximizedBehindSplash(hWnd, _rootDir);
                 }
             }
 
             if (!_antigravityReady && (targetHandles.Count > 0 || timedOut))
             {
                 _antigravityReady = true;
+                AntigravityProcessManager.LogLaunchDebug(
+                    _rootDir,
+                    $"Ready polled: handles={targetHandles.Count} timedOut={timedOut} elapsed={_bootClock.Elapsed.TotalSeconds:F2}s");
                 NotifyWebReady();
 
                 // 动画播放期间持续在幕后守护最大化，防止 Electron 加载历史窗口状态后自动弹回小窗口
@@ -452,17 +456,27 @@ public partial class MainWindow : Window
         {
             if (_config.MaximizeOnLaunch)
             {
-                AntigravityProcessManager.PrepareAllMaximizedBehindSplash();
+                AntigravityProcessManager.PrepareAllMaximizedBehindSplash(
+                    asyncOnly: false,
+                    debugRoot: _rootDir,
+                    source: "fade-out");
             }
 
             IntPtr targetHwnd = AntigravityProcessManager.FindMainWindowHandle();
+            AntigravityProcessManager.LogLaunchDebug(
+                _rootDir,
+                $"TriggerFadeOut: targetHwnd=0x{targetHwnd.ToInt64():X} elapsed={_bootClock.Elapsed.TotalSeconds:F2}s");
             if (targetHwnd != IntPtr.Zero)
             {
-                AntigravityProcessManager.BringToFront(targetHwnd, maximize: _config.MaximizeOnLaunch);
+                AntigravityProcessManager.BringToFront(targetHwnd, maximize: _config.MaximizeOnLaunch, debugRoot: _rootDir);
             }
             if (_config.Pet.Enabled)
             {
                 AntigravityProcessManager.TryStartPetCompanion(enforceMaximizeAfterLaunch: _config.MaximizeOnLaunch);
+            }
+            else if (_config.MaximizeOnLaunch)
+            {
+                AntigravityProcessManager.SignalPetEnsureMaximize();
             }
         }
 
@@ -496,8 +510,29 @@ public partial class MainWindow : Window
             NativeMethods.SetLayeredWindowAttributes(_hwnd, 0, alpha, NativeMethods.LWA_ALPHA);
         }
 
+        if (!_isPreview && _config.MaximizeOnLaunch)
+        {
+            double fadeMs = _fadeClock.Elapsed.TotalMilliseconds;
+            if (fadeMs - _lastFadeMaxCheckMs >= 120.0)
+            {
+                _lastFadeMaxCheckMs = fadeMs;
+                AntigravityProcessManager.PrepareAllMaximizedBehindSplash(
+                    asyncOnly: true,
+                    debugRoot: _rootDir,
+                    source: "fade-tick");
+            }
+        }
+
         if (progress >= 1.0)
         {
+            if (!_isPreview && _config.MaximizeOnLaunch)
+            {
+                AntigravityProcessManager.PrepareAllMaximizedBehindSplash(
+                    asyncOnly: false,
+                    debugRoot: _rootDir,
+                    source: "fade-end");
+                AntigravityProcessManager.SignalPetEnsureMaximize();
+            }
             ForceCloseWindow();
         }
     }

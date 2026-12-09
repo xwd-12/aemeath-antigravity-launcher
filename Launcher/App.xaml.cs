@@ -37,12 +37,12 @@ public partial class App : Application
             {
                 string root = LauncherConfig.ResolveProjectRoot();
                 LauncherConfig cfg = LauncherConfig.Load(root);
-                if (passThroughArgs.Length > 0)
+                if (passThroughArgs.Length > 0 && HasNonDiagnosticLaunchArgs(passThroughArgs))
                 {
                     string? exe = AntigravityProcessManager.FindExecutablePath(cfg, root);
                     if (!string.IsNullOrEmpty(exe))
                     {
-                        AntigravityProcessManager.LaunchWithArguments(exe, passThroughArgs);
+                        AntigravityProcessManager.LaunchWithArguments(exe, passThroughArgs, maximize: cfg.MaximizeOnLaunch);
                     }
                 }
                 else
@@ -50,13 +50,13 @@ public partial class App : Application
                     IntPtr runningHwnd = AntigravityProcessManager.FindMainWindowHandle();
                     if (runningHwnd != IntPtr.Zero)
                     {
-                        AntigravityProcessManager.BringToFront(runningHwnd, maximize: cfg.MaximizeOnLaunch);
+                        AntigravityProcessManager.BringToFront(runningHwnd, maximize: cfg.MaximizeOnLaunch, debugRoot: root);
                     }
                 }
 
                 if (cfg.Pet.Enabled)
                 {
-                    AntigravityProcessManager.TryStartPetCompanion();
+                    AntigravityProcessManager.TryStartPetCompanion(enforceMaximizeAfterLaunch: cfg.MaximizeOnLaunch);
                 }
             }
 
@@ -71,27 +71,27 @@ public partial class App : Application
 
         if (!isPreview)
         {
-            // 单实例检测：如果 Antigravity 已在运行，有参数则直接透传拉起新窗口（不再抢回旧窗口焦点），无参数则置顶激活
+            // 单实例检测：如果 Antigravity 已在运行，仅透传文件/目录等实质参数；若只有 --remote-debugging-port 等常规快捷方式参数则直接最大化置顶
             IntPtr existingHwnd = AntigravityProcessManager.FindMainWindowHandle();
             if (existingHwnd != IntPtr.Zero)
             {
                 if (config.Pet.Enabled)
                 {
-                    AntigravityProcessManager.TryStartPetCompanion();
+                    AntigravityProcessManager.TryStartPetCompanion(enforceMaximizeAfterLaunch: config.MaximizeOnLaunch);
                 }
 
-                if (passThroughArgs.Length > 0)
+                if (passThroughArgs.Length > 0 && HasNonDiagnosticLaunchArgs(passThroughArgs))
                 {
                     string? exe = AntigravityProcessManager.FindExecutablePath(config, rootDir);
                     if (!string.IsNullOrEmpty(exe) &&
-                        AntigravityProcessManager.LaunchWithArguments(exe, passThroughArgs))
+                        AntigravityProcessManager.LaunchWithArguments(exe, passThroughArgs, maximize: config.MaximizeOnLaunch))
                     {
                         Shutdown(0);
                         return;
                     }
                 }
 
-                AntigravityProcessManager.BringToFront(existingHwnd, maximize: config.MaximizeOnLaunch);
+                AntigravityProcessManager.BringToFront(existingHwnd, maximize: config.MaximizeOnLaunch, debugRoot: rootDir);
                 Shutdown(0);
                 return;
             }
@@ -105,17 +105,38 @@ public partial class App : Application
                 return;
             }
 
+            AntigravityProcessManager.ResetLaunchDebugLog(rootDir);
+            AntigravityProcessManager.LogLaunchDebug(
+                rootDir,
+                $"Cold start: exe='{exePath}' args='{string.Join(" ", passThroughArgs)}' maxOnLaunch={config.MaximizeOnLaunch}");
+
             // 后台拉起 Antigravity，与开机动画并行冷启动
             if (!AntigravityProcessManager.LaunchWithArguments(exePath, passThroughArgs, maximize: config.MaximizeOnLaunch))
             {
                 Shutdown(1);
                 return;
             }
+
+            if (config.MaximizeOnLaunch)
+            {
+                AntigravityProcessManager.SignalPetEnsureMaximize();
+            }
         }
 
         var mainWindow = new MainWindow(rootDir, config, isPreview);
         MainWindow = mainWindow;
         mainWindow.Show();
+    }
+
+    private static bool HasNonDiagnosticLaunchArgs(string[] args)
+    {
+        foreach (string arg in args)
+        {
+            if (string.IsNullOrWhiteSpace(arg)) continue;
+            if (arg.StartsWith("--remote-debugging-port", StringComparison.OrdinalIgnoreCase)) continue;
+            return true;
+        }
+        return false;
     }
 
     private void RunPetCompanionMode(bool standaloneTest, bool enforceMaximizeAfterLaunch)

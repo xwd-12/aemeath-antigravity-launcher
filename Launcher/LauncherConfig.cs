@@ -43,7 +43,7 @@ public sealed class PetSettings
     public string Skin { get; set; } = "sword";
 
     [JsonPropertyName("size")]
-    public double Size { get; set; } = 88;
+    public double Size { get; set; } = 112;
 
     [JsonPropertyName("offsetRight")]
     public double OffsetRight { get; set; } = 48;
@@ -52,7 +52,7 @@ public sealed class PetSettings
     public double OffsetBottom { get; set; } = 26;
 
     [JsonPropertyName("railPos")]
-    public double RailPos { get; set; } = 0.78;
+    public double RailPos { get; set; } = 0.25;
 
     [JsonPropertyName("railOffsetY")]
     public double RailOffsetY { get; set; } = 0.0;
@@ -76,7 +76,7 @@ public sealed class PetSettings
     public bool FlipHorizontal { get; set; } = false;
 
     [JsonPropertyName("autoRandomSwitch")]
-    public bool AutoRandomSwitch { get; set; } = false;
+    public bool AutoRandomSwitch { get; set; } = true;
 
     [JsonPropertyName("opacity")]
     public double Opacity { get; set; } = 1.0;

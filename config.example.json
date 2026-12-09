@@ -22,7 +22,7 @@
     "size": 112,
     "offsetRight": 48,
     "offsetBottom": 26,
-    "railPos": 0.5,
+    "railPos": 0.25,
     "railOffsetY": 0,
     "railExtraWidth": 0,
     "fallbackRailBottom": 116,

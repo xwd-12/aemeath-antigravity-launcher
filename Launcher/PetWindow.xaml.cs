@@ -101,6 +101,7 @@ public partial class PetWindow : Window
     private readonly LauncherConfig _config;
     private readonly bool _standaloneTest;
     private double _enforceMaximizeUntilSec;
+    private EventWaitHandle? _ensureMaxEvent;
     private readonly Random _rng = new();
     private readonly PetSoundPlayer _soundPlayer;
     private readonly Dictionary<string, int> _lastLineIdxByPool = new(StringComparer.Ordinal);
@@ -201,7 +202,8 @@ public partial class PetWindow : Window
         _rootDir = rootDir;
         _config = config;
         _standaloneTest = standaloneTest;
-        _enforceMaximizeUntilSec = enforceMaximizeAfterLaunch && !standaloneTest ? 4.5 : 0.0;
+        _enforceMaximizeUntilSec = enforceMaximizeAfterLaunch && !standaloneTest ? 6.5 : 0.0;
+        _ensureMaxEvent = !standaloneTest ? AntigravityProcessManager.OpenOrCreateEnsureMaxEvent() : null;
         _soundPlayer = new PetSoundPlayer(rootDir);
         _railPos = Math.Clamp(_config.Pet.RailPos, 0.0, 1.0);
 
@@ -489,6 +491,39 @@ public partial class PetWindow : Window
 
         _missingProcessTicks = 0;
 
+        // 优先处理来自开机动画的跨进程最大化守护信号（不依赖小宠物可见性或前台状态）
+        if (!_standaloneTest && _config.MaximizeOnLaunch)
+        {
+            try
+            {
+                if (_ensureMaxEvent is not null && _ensureMaxEvent.WaitOne(0))
+                {
+                    _enforceMaximizeUntilSec = _animClock.Elapsed.TotalSeconds + 6.5;
+                    AntigravityProcessManager.LogLaunchDebug(_rootDir, "PetWindow received EnsureMax signal (guard=6.5s)");
+                }
+            }
+            catch
+            {
+                // 忽略事件等待异常
+            }
+
+            if (_enforceMaximizeUntilSec > 0.0)
+            {
+                if (_animClock.Elapsed.TotalSeconds <= _enforceMaximizeUntilSec)
+                {
+                    AntigravityProcessManager.PrepareAllMaximizedBehindSplash(
+                        asyncOnly: false,
+                        debugRoot: _rootDir,
+                        source: "pet-guard");
+                }
+                else
+                {
+                    _enforceMaximizeUntilSec = 0.0;
+                    AntigravityProcessManager.LogLaunchDebug(_rootDir, "PetWindow EnsureMax guard finished");
+                }
+            }
+        }
+
         if (targetHwnd == IntPtr.Zero ||
             !NativeMethods.IsWindow(targetHwnd) ||
             !NativeMethods.IsWindowVisible(targetHwnd) ||
@@ -511,21 +546,6 @@ public partial class PetWindow : Window
         {
             SetPetVisible(false);
             return;
-        }
-
-        if (_enforceMaximizeUntilSec > 0.0 && _config.MaximizeOnLaunch)
-        {
-            if (_animClock.Elapsed.TotalSeconds <= _enforceMaximizeUntilSec)
-            {
-                if (!AntigravityProcessManager.IsWindowEffectivelyMaximized(targetHwnd))
-                {
-                    AntigravityProcessManager.EnsureMaximized(targetHwnd, asyncOnly: true);
-                }
-            }
-            else
-            {
-                _enforceMaximizeUntilSec = 0.0;
-            }
         }
 
         NativeMethods.RECT rect;
@@ -1505,6 +1525,8 @@ public partial class PetWindow : Window
 
     private void ResetRailAlignment()
     {
+        _railPos = 0.25;
+        _config.Pet.RailPos = 0.25;
         _config.Pet.RailOffsetY = 0.0;
         _config.Pet.RailExtraWidth = 0.0;
         _config.Pet.FallbackRailBottom = 116.0;
@@ -1560,6 +1582,8 @@ public partial class PetWindow : Window
         _autoSwitchTimer?.Stop();
         _hwndSource?.RemoveHook(WndProc);
         _soundPlayer.Dispose();
+        _ensureMaxEvent?.Dispose();
+        _ensureMaxEvent = null;
 
         if (_trayIcon is not null)
         {
