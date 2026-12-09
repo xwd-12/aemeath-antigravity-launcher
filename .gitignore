@@ -9,6 +9,7 @@ Launcher/obj/
 config.json
 rail_debug.txt
 launch_debug.txt
+uia_dump.txt
 
 # Local historical drafts & rendered preview outputs
 archive/

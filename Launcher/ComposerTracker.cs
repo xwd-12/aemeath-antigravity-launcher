@@ -1,12 +1,15 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace AemeathLauncher;
 
 /// <summary>
-/// 基于原生 Windows COM UIA3（CUIAutomation8 / CUIAutomation）的对话框实时追踪器。
-/// 在独立 MTA 后台线程中运行，负责唤醒 Chromium/Electron 无障碍树、定位聊天输入框卡片、
-/// 并以约 30 FPS 频率读取缓存节点的最新 BoundingRectangle，实现文本框增高/变矮与侧边栏开关时的实时贴合。
+/// 基于原生 Windows COM UIA3（CUIAutomation8 / CUIAutomation）的 Antigravity 对话输入框实时追踪器。
+/// 在独立 MTA 后台线程中运行：
+/// 1. 优先直接锁定 Antigravity 官方输入框卡片 AutomationId（antigravity.agentSidePanelInputBox）；
+/// 2. 兼容 ComboBox (50003 / role="combobox") 与 Edit (50004 / role="textbox") 通用探测兜底；
+/// 3. 锁定后以 ~40 FPS 直接读取实时 BoundingRectangle（< 0.5ms），确保多行增高/变矮与侧边栏开关实时贴合。
 /// </summary>
 internal sealed class ComposerTracker : IDisposable
 {
@@ -43,23 +46,25 @@ internal sealed class ComposerTracker : IDisposable
     private readonly Dictionary<IntPtr, long> _lastWakeMsByHwnd = new();
     private IUIAutomation? _uia;
     private IUIAutomationTreeWalker? _rawWalker;
-    private IUIAutomationCondition? _editOrTextboxCond;
-    private IUIAutomationCondition? _docCond;
-    private IUIAutomationCondition? _groupCond;
+    private IUIAutomationCondition? _composerAutoIdCond;
+    private IUIAutomationCondition? _inputControlCond;
 
     private IntPtr _cachedHwnd;
-    private IUIAutomationElement? _cachedEdit;
     private IUIAutomationElement? _cachedCard;
+    private IUIAutomationElement? _cachedEdit;
+    private bool _cachedDirectCard;
     private long _lastFullScanMs;
     private long _lastFocusCheckMs;
 
     // UIA3 常量（来自 Windows SDK UIAutomationClient.h）
     private const int UIA_ControlTypePropertyId = 30003;
+    private const int UIA_AutomationIdPropertyId = 30011;
     private const int UIA_AriaRolePropertyId = 30101;
+    private const int UIA_ComboBoxControlTypeId = 50003;
     private const int UIA_EditControlTypeId = 50004;
-    private const int UIA_GroupControlTypeId = 50026;
-    private const int UIA_DocumentControlTypeId = 50030;
     private const int TreeScope_Descendants = 4;
+
+    private const string AntigravityComposerAutomationId = "antigravity.agentSidePanelInputBox";
 
     private static readonly Guid ClsidCUIAutomation8 = new("e22ad333-b25f-460c-83d0-0581107395c9");
     private static readonly Guid ClsidCUIAutomation = new("ff48dba4-60ef-4201-aa87-54103eef594e");
@@ -134,7 +139,7 @@ internal sealed class ComposerTracker : IDisposable
             }
             else
             {
-                // 失联 700ms 内保留上一次有效坐标，防止发送消息或 React 瞬间重绘造成小爱闪跳
+                // 失联 700ms 内保留上一次有效坐标，防止发送消息或 React 瞬间重绘造成闪跳
                 bool keepStale = _latest.HasBounds && (nowMs - _lastValidBoundsMs) < 700;
                 _latest = new Snapshot
                 {
@@ -196,16 +201,15 @@ internal sealed class ComposerTracker : IDisposable
                 Publish(false, 0, 0, 0, 0, $"uia3-poll-err:{ex.GetType().Name}");
             }
 
-            // 命中缓存时 33ms (~30 FPS) 实时跟踪文本框高度与侧边栏平移；未命中时 180ms 轻量重试
-            int waitMs = _cachedEdit is not null ? 33 : 180;
+            // 命中缓存时 25ms (~40 FPS) 实时跟踪多行增高/变矮与侧边栏开关；未命中时 160ms 轻量重试
+            int waitMs = (_cachedCard is not null || _cachedEdit is not null) ? 25 : 160;
             _wakeSignal.Wait(waitMs);
             _wakeSignal.Reset();
         }
 
         ClearCache();
-        SafeRelease(ref _groupCond);
-        SafeRelease(ref _docCond);
-        SafeRelease(ref _editOrTextboxCond);
+        SafeRelease(ref _inputControlCond);
+        SafeRelease(ref _composerAutoIdCond);
         SafeRelease(ref _rawWalker);
         SafeRelease(ref _uia);
     }
@@ -238,14 +242,24 @@ internal sealed class ComposerTracker : IDisposable
         _uia = comObj as IUIAutomation ?? throw new InvalidOperationException("Unable to create IUIAutomation COM instance.");
         _rawWalker = _uia.RawViewWalker;
 
-        IUIAutomationCondition? editCond = _uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId);
-        IUIAutomationCondition? roleTextboxCond = _uia.CreatePropertyCondition(UIA_AriaRolePropertyId, "textbox");
-        _editOrTextboxCond = _uia.CreateOrCondition(editCond, roleTextboxCond);
-        SafeRelease(ref editCond);
-        SafeRelease(ref roleTextboxCond);
+        // 1. 直接匹配 Antigravity 对话输入框外层圆角卡片 AutomationId
+        _composerAutoIdCond = _uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, AntigravityComposerAutomationId);
 
-        _docCond = _uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_DocumentControlTypeId);
-        _groupCond = _uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_GroupControlTypeId);
+        // 2. 通用兜底条件：Edit(50004) | ComboBox(50003) | role="textbox" | role="combobox"
+        IUIAutomationCondition? cEdit = _uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId);
+        IUIAutomationCondition? cCombo = _uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_ComboBoxControlTypeId);
+        IUIAutomationCondition? cRoleTb = _uia.CreatePropertyCondition(UIA_AriaRolePropertyId, "textbox");
+        IUIAutomationCondition? cRoleCb = _uia.CreatePropertyCondition(UIA_AriaRolePropertyId, "combobox");
+        IUIAutomationCondition? cOr1 = _uia.CreateOrCondition(cEdit, cCombo);
+        IUIAutomationCondition? cOr2 = _uia.CreateOrCondition(cRoleTb, cRoleCb);
+        _inputControlCond = _uia.CreateOrCondition(cOr1, cOr2);
+
+        SafeRelease(ref cEdit);
+        SafeRelease(ref cCombo);
+        SafeRelease(ref cRoleTb);
+        SafeRelease(ref cRoleCb);
+        SafeRelease(ref cOr1);
+        SafeRelease(ref cOr2);
     }
 
     private void PollOnce(
@@ -275,17 +289,17 @@ internal sealed class ComposerTracker : IDisposable
 
         long nowMs = Environment.TickCount64;
 
-        // 1. 快路径：直接读取已锁定输入框及外层卡片的实时坐标（< 0.5ms，约 30 FPS）
-        if (_cachedEdit is not null)
+        // 1. 快路径：直接读取已锁定卡片节点的实时 BoundingRectangle（~0.3ms，40 FPS）
+        if (_cachedCard is not null || _cachedEdit is not null)
         {
-            if (TryReadCachedComposerBounds(
+            if (TryReadCachedBounds(
                 scaleX, scaleY, winLeft, winTop, winRight, winBottom,
                 out double rLeft, out double rRight, out double rTop, out double rBottom, out string fastDebug))
             {
                 Publish(true, rLeft, rRight, rTop, rBottom, fastDebug);
 
-                // 每 2.5 秒顺手用焦点检查是否切换到了另一个聊天输入框
-                if (nowMs - _lastFocusCheckMs >= 2500)
+                // 分屏多对话场景：每 1.8 秒用焦点核对一次是否切换到了另一个对话框
+                if (nowMs - _lastFocusCheckMs >= 1800)
                 {
                     _lastFocusCheckMs = nowMs;
                     TryAdoptFocusedComposerIfDifferent(hwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom);
@@ -293,37 +307,47 @@ internal sealed class ComposerTracker : IDisposable
                 return;
             }
 
-            // 缓存节点失效（例如发送消息后 DOM 重建或切换会话），立即清缓存重新探测
+            // DOM 重建/切换会话导致旧节点失效，立即清缓存重新探测
             ClearCache();
         }
 
-        // 2. 唤醒 Chromium / Electron 无障碍树（节流，同一 HWND 最多每 3.5 秒唤醒一次）
+        // 2. 唤醒 Chromium / Electron 无障碍树（节流）
         bool woke = MaybeWakeChromiumAccessibility(hwnd, nowMs);
 
-        // 3. 优先检查当前键盘焦点元素（用户正在聊天框打字时零扫描秒中）
+        // 3. 优先检查当前焦点元素（正在聊天框打字时零扫描秒中）
         if (TryDiscoverFromFocusedElement(
             hwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
             out IUIAutomationElement? focusEdit, out IUIAutomationElement? focusCard,
             out double fl, out double fr, out double ft, out double fb, out string focusDbg))
         {
-            SetCache(hwnd, focusEdit!, focusCard);
+            SetCache(hwnd, focusEdit, focusCard, directCard: focusCard is not null && focusEdit is null);
             Publish(true, fl, fr, ft, fb, focusDbg);
             return;
         }
 
-        // 4. 全树轻量扫描（节流避免高 CPU：未命中时最多每 450ms 扫一次）
-        if (nowMs - _lastFullScanMs < 450)
+        // 4. 树扫描（先精准查 AutomationId，再兜底查 ComboBox/Edit；节流 350ms）
+        if (nowMs - _lastFullScanMs < 350)
         {
             return;
         }
         _lastFullScanMs = nowMs;
 
-        if (TryDiscoverFromWindowTree(
+        if (TryDiscoverByComposerAutomationId(
+            hwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
+            out IUIAutomationElement? directCard,
+            out double dl, out double dr, out double dt, out double db, out string directDbg))
+        {
+            SetCache(hwnd, editEl: null, cardEl: directCard, directCard: true);
+            Publish(true, dl, dr, dt, db, directDbg);
+            return;
+        }
+
+        if (TryDiscoverByInputControls(
             hwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom, woke,
             out IUIAutomationElement? foundEdit, out IUIAutomationElement? foundCard,
             out double tl, out double tr, out double tt, out double tb, out string treeDbg))
         {
-            SetCache(hwnd, foundEdit!, foundCard);
+            SetCache(hwnd, foundEdit, foundCard, directCard: false);
             Publish(true, tl, tr, tt, tb, treeDbg);
         }
         else
@@ -332,7 +356,7 @@ internal sealed class ComposerTracker : IDisposable
         }
     }
 
-    private bool TryReadCachedComposerBounds(
+    private bool TryReadCachedBounds(
         double scaleX,
         double scaleY,
         double winLeft,
@@ -348,23 +372,54 @@ internal sealed class ComposerTracker : IDisposable
         railLeft = railRight = railTop = railBottom = 0;
         debug = string.Empty;
 
-        if (_cachedEdit is null) return false;
+        double winW = winRight - winLeft;
+        double winH = winBottom - winTop;
 
+        // A. 直接锁定了 antigravity.agentSidePanelInputBox 卡片：单次读取即得精准边框（含多行增高与侧边栏位移）
+        if (_cachedDirectCard && _cachedCard is not null)
+        {
+            try
+            {
+                if (_cachedCard.CurrentIsOffscreen != 0) return false;
+                NativeMethods.RECT cr = _cachedCard.CurrentBoundingRectangle;
+                if (!TryToLogicalRect(cr, scaleX, scaleY, out double cL, out double cT, out double cR, out double cB))
+                {
+                    return false;
+                }
+
+                double cW = cR - cL;
+                double cH = cB - cT;
+                if (!IsValidComposerCardRect(cL, cT, cR, cB, winLeft, winTop, winRight, winBottom))
+                {
+                    return false;
+                }
+
+                railLeft = cL;
+                railRight = cR;
+                railTop = cT;
+                railBottom = cB;
+                debug = $"UIA3-Live(aid) card=[{cL:F0},{cT:F0},{cR:F0},{cB:F0}] ({cW:F0}x{cH:F0})";
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // B. 通用模式（基于输入框节点 + 外层卡片节点）
+        if (_cachedEdit is null) return false;
         try
         {
             if (_cachedEdit.CurrentIsOffscreen != 0) return false;
-
             NativeMethods.RECT er = _cachedEdit.CurrentBoundingRectangle;
             if (!TryToLogicalRect(er, scaleX, scaleY, out double eL, out double eT, out double eR, out double eB))
             {
                 return false;
             }
 
-            double winW = winRight - winLeft;
-            double winH = winBottom - winTop;
             double eW = eR - eL;
             double eH = eB - eT;
-
             if (eW < 140 || eW > winW * 0.96 || eH < 14 || eH > winH * 0.72) return false;
             if (eL < winLeft - 6 || eR > winRight + 6 || eT < winTop + 20 || eB > winBottom + 6) return false;
 
@@ -405,34 +460,6 @@ internal sealed class ComposerTracker : IDisposable
                             cB = pB;
                             usedCard = true;
                         }
-                        else
-                        {
-                            // 卡片关系发生变化，重新向上解析一次外层卡片
-                            IUIAutomationElement? root = SafeElementFromHandle(_cachedHwnd);
-                            IUIAutomationElement? newCard = FindComposerCardFromEdit(
-                                _cachedEdit, root, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
-                                eL, eT, eR, eB, out double nl, out double nt, out double nr, out double nb, out _);
-                            SafeRelease(ref root);
-
-                            if (newCard is not null)
-                            {
-                                SafeRelease(ref _cachedCard);
-                                _cachedCard = newCard;
-                                cL = nl;
-                                cT = nt;
-                                cR = nr;
-                                cB = nb;
-                                usedCard = true;
-                            }
-                            else
-                            {
-                                SafeRelease(ref _cachedCard);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        SafeRelease(ref _cachedCard);
                     }
                 }
                 catch
@@ -463,7 +490,7 @@ internal sealed class ComposerTracker : IDisposable
         double winRight,
         double winBottom)
     {
-        if (_uia is null || _cachedEdit is null) return;
+        if (_uia is null) return;
 
         if (!TryDiscoverFromFocusedElement(
             hwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
@@ -475,21 +502,121 @@ internal sealed class ComposerTracker : IDisposable
 
         try
         {
-            bool same = _uia.CompareElements(_cachedEdit, fEdit!) != 0;
-            if (same)
+            IUIAutomationElement? currentAnchor = _cachedCard ?? _cachedEdit;
+            IUIAutomationElement? newAnchor = fCard ?? fEdit;
+            if (currentAnchor is not null && newAnchor is not null && _uia.CompareElements(currentAnchor, newAnchor) != 0)
             {
                 SafeRelease(ref fCard);
                 SafeRelease(ref fEdit);
                 return;
             }
 
-            SetCache(hwnd, fEdit!, fCard);
+            SetCache(hwnd, fEdit, fCard, directCard: fCard is not null && fEdit is null);
             Publish(true, l, r, t, b, dbg);
         }
         catch
         {
             SafeRelease(ref fCard);
             SafeRelease(ref fEdit);
+        }
+    }
+
+    private bool TryDiscoverByComposerAutomationId(
+        IntPtr hwnd,
+        double scaleX,
+        double scaleY,
+        double winLeft,
+        double winTop,
+        double winRight,
+        double winBottom,
+        out IUIAutomationElement? bestCard,
+        out double railLeft,
+        out double railRight,
+        out double railTop,
+        out double railBottom,
+        out string debug)
+    {
+        bestCard = null;
+        railLeft = railRight = railTop = railBottom = 0;
+        debug = string.Empty;
+
+        if (_uia is null || _composerAutoIdCond is null) return false;
+
+        IUIAutomationElement? root = SafeElementFromHandle(hwnd);
+        if (root is null) return false;
+
+        IUIAutomationElementArray? matches = null;
+        try
+        {
+            matches = root.FindAll(TreeScope_Descendants, _composerAutoIdCond);
+            int count = matches?.Length ?? 0;
+            if (count == 0) return false;
+
+            double bestScore = double.NegativeInfinity;
+            double bL = 0, bT = 0, bR = 0, bB = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                IUIAutomationElement? el = null;
+                try
+                {
+                    el = matches!.GetElement(i);
+                    if (el is null || el.CurrentIsOffscreen != 0) continue;
+
+                    NativeMethods.RECT r = el.CurrentBoundingRectangle;
+                    if (!TryToLogicalRect(r, scaleX, scaleY, out double l, out double t, out double ri, out double b))
+                    {
+                        continue;
+                    }
+
+                    if (!IsValidComposerCardRect(l, t, ri, b, winLeft, winTop, winRight, winBottom))
+                    {
+                        continue;
+                    }
+
+                    double w = ri - l;
+                    double distToBottom = winBottom - b;
+                    double score = 200.0 - distToBottom * 0.4 + Math.Min(w, 1000) * 0.05;
+                    if (score > bestScore)
+                    {
+                        SafeRelease(ref bestCard);
+                        bestCard = el;
+                        el = null;
+                        bestScore = score;
+                        bL = l;
+                        bT = t;
+                        bR = ri;
+                        bB = b;
+                    }
+                }
+                catch
+                {
+                    // 跳过失效节点
+                }
+                finally
+                {
+                    SafeRelease(ref el);
+                }
+            }
+
+            if (bestCard is null) return false;
+
+            railLeft = bL;
+            railRight = bR;
+            railTop = bT;
+            railBottom = bB;
+            debug = $"UIA3-Aid(n={count}) card=[{bL:F0},{bT:F0},{bR:F0},{bB:F0}] ({bR - bL:F0}x{bB - bT:F0})";
+            return true;
+        }
+        catch
+        {
+            SafeRelease(ref bestCard);
+            return false;
+        }
+        finally
+        {
+            SafeRelease(ref matches);
+            SafeRelease(ref root);
         }
     }
 
@@ -516,20 +643,18 @@ internal sealed class ComposerTracker : IDisposable
 
         if (_uia is null || _rawWalker is null) return false;
 
-        IUIAutomationElement? focused = null;
         IUIAutomationElement? cur = null;
         IUIAutomationElement? root = null;
 
         try
         {
-            focused = _uia.GetFocusedElement();
-            if (focused is null) return false;
+            cur = _uia.GetFocusedElement();
+            if (cur is null) return false;
 
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint targetPid);
-            int focusPid = focused.CurrentProcessId;
+            int focusPid = cur.CurrentProcessId;
             if (targetPid != 0 && (uint)focusPid != targetPid)
             {
-                // 也允许同进程组 Antigravity 渲染进程
                 if (!AntigravityProcessManager.GetAntigravityProcessIds().Contains((uint)focusPid))
                 {
                     return false;
@@ -538,21 +663,51 @@ internal sealed class ComposerTracker : IDisposable
 
             root = SafeElementFromHandle(hwnd);
 
-            // Lexical/TipTap 有时焦点落在 contenteditable 内部的 Text/Paragraph 子节点上，向上看最多 3 层
-            cur = focused;
-            focused = null; // 交由 cur 负责释放
-            for (int up = 0; up < 3 && cur is not null; up++)
+            // 沿焦点向上检查最多 8 层：直接命中 antigravity.agentSidePanelInputBox 卡片，或命中 Message input 输入框
+            for (int up = 0; up < 8 && cur is not null; up++)
             {
-                if (TryScoreComposerCandidate(
-                    cur, strictDocMode: false, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
-                    out double _, out double eL, out double eT, out double eR, out double eB, out string kind))
+                string aid = SafeGetString(() => cur.CurrentAutomationId) ?? string.Empty;
+                string cls = SafeGetString(() => cur.CurrentClassName) ?? string.Empty;
+                if (string.Equals(aid, AntigravityComposerAutomationId, StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("surface-composer", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (cur.CurrentIsOffscreen == 0 &&
+                        TryToLogicalRect(cur.CurrentBoundingRectangle, scaleX, scaleY, out double cL, out double cT, out double cR, out double cB) &&
+                        IsValidComposerCardRect(cL, cT, cR, cB, winLeft, winTop, winRight, winBottom))
+                    {
+                        cardEl = cur;
+                        cur = null;
+                        railLeft = cL;
+                        railRight = cR;
+                        railTop = cT;
+                        railBottom = cB;
+                        debug = $"UIA3-FocusCard(up={up}) card=[{cL:F0},{cT:F0},{cR:F0},{cB:F0}] ({cR - cL:F0}x{cB - cT:F0})";
+                        return true;
+                    }
+                }
+
+                if (up < 3 && TryScoreComposerCandidate(
+                    cur, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
+                    out _, out double eL, out double eT, out double eR, out double eB, out string kind))
                 {
                     IUIAutomationElement? card = FindComposerCardFromEdit(
                         cur, root, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
-                        eL, eT, eR, eB, out double cL, out double cT, out double cR, out double cB, out int depth);
+                        eL, eT, eR, eB, out double cL, out double cT, out double cR, out double cB, out int depth, out bool hitAid);
+
+                    if (hitAid && card is not null)
+                    {
+                        // 向上直接找到了官方卡片，直接锁卡片即可
+                        cardEl = card;
+                        railLeft = cL;
+                        railRight = cR;
+                        railTop = cT;
+                        railBottom = cB;
+                        debug = $"UIA3-FocusAid({kind},d={depth}) card=[{cL:F0},{cT:F0},{cR:F0},{cB:F0}] ({cR - cL:F0}x{cB - cT:F0})";
+                        return true;
+                    }
 
                     editEl = cur;
-                    cur = null; // 转移所有权给调用方
+                    cur = null;
                     cardEl = card;
                     railLeft = cL;
                     railRight = cR;
@@ -578,7 +733,6 @@ internal sealed class ComposerTracker : IDisposable
         }
         finally
         {
-            SafeRelease(ref focused);
             SafeRelease(ref cur);
             SafeRelease(ref root);
         }
@@ -586,7 +740,7 @@ internal sealed class ComposerTracker : IDisposable
         return false;
     }
 
-    private bool TryDiscoverFromWindowTree(
+    private bool TryDiscoverByInputControls(
         IntPtr hwnd,
         double scaleX,
         double scaleY,
@@ -608,44 +762,39 @@ internal sealed class ComposerTracker : IDisposable
         railLeft = railRight = railTop = railBottom = 0;
         debug = "uia3-no-root";
 
-        if (_uia is null || _editOrTextboxCond is null || _docCond is null || _groupCond is null)
-        {
-            return false;
-        }
+        if (_uia is null || _inputControlCond is null) return false;
 
         IUIAutomationElement? root = SafeElementFromHandle(hwnd);
         if (root is null) return false;
 
         IUIAutomationElement? bestEdit = null;
+        IUIAutomationElementArray? nodes = null;
         double bestScore = double.NegativeInfinity;
         double bestL = 0, bestT = 0, bestR = 0, bestB = 0;
         string bestKind = string.Empty;
 
-        int editCount = 0;
-        int docCount = 0;
-        int groupCount = 0;
-
-        void EvaluateArray(IUIAutomationElementArray? arr, bool strictDocMode)
+        try
         {
-            if (arr is null) return;
-            int len = arr.Length;
-            for (int i = 0; i < len; i++)
+            nodes = root.FindAll(TreeScope_Descendants, _inputControlCond);
+            int count = nodes?.Length ?? 0;
+
+            for (int i = 0; i < count; i++)
             {
                 IUIAutomationElement? node = null;
                 try
                 {
-                    node = arr.GetElement(i);
+                    node = nodes!.GetElement(i);
                     if (node is null) continue;
 
                     if (TryScoreComposerCandidate(
-                        node, strictDocMode, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
+                        node, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
                         out double score, out double l, out double t, out double r, out double b, out string kind))
                     {
                         if (score > bestScore)
                         {
                             SafeRelease(ref bestEdit);
                             bestEdit = node;
-                            node = null; // 所有权转给 bestEdit
+                            node = null;
                             bestScore = score;
                             bestL = l;
                             bestT = t;
@@ -664,61 +813,16 @@ internal sealed class ComposerTracker : IDisposable
                     SafeRelease(ref node);
                 }
             }
-        }
-
-        try
-        {
-            IUIAutomationElementArray? edits = null;
-            try
-            {
-                edits = root.FindAll(TreeScope_Descendants, _editOrTextboxCond);
-                editCount = edits?.Length ?? 0;
-                EvaluateArray(edits, strictDocMode: false);
-            }
-            finally
-            {
-                SafeRelease(ref edits);
-            }
 
             if (bestEdit is null)
             {
-                IUIAutomationElementArray? docs = null;
-                try
-                {
-                    docs = root.FindAll(TreeScope_Descendants, _docCond);
-                    docCount = docs?.Length ?? 0;
-                    EvaluateArray(docs, strictDocMode: true);
-                }
-                finally
-                {
-                    SafeRelease(ref docs);
-                }
-            }
-
-            if (bestEdit is null)
-            {
-                IUIAutomationElementArray? groups = null;
-                try
-                {
-                    groups = root.FindAll(TreeScope_Descendants, _groupCond);
-                    groupCount = groups?.Length ?? 0;
-                    EvaluateArray(groups, strictDocMode: true);
-                }
-                finally
-                {
-                    SafeRelease(ref groups);
-                }
-            }
-
-            if (bestEdit is null)
-            {
-                debug = $"uia3-not-found(edits={editCount},docs={docCount},groups={groupCount},wake={(wokeThisTick ? 1 : 0)})";
+                debug = $"uia3-not-found(inputs={count},wake={(wokeThisTick ? 1 : 0)})";
                 return false;
             }
 
             IUIAutomationElement? card = FindComposerCardFromEdit(
                 bestEdit, root, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
-                bestL, bestT, bestR, bestB, out double cL, out double cT, out double cR, out double cB, out int depth);
+                bestL, bestT, bestR, bestB, out double cL, out double cT, out double cR, out double cB, out int depth, out _);
 
             editEl = bestEdit;
             bestEdit = null;
@@ -727,19 +831,41 @@ internal sealed class ComposerTracker : IDisposable
             railRight = cR;
             railTop = cT;
             railBottom = cB;
-            debug = $"UIA3-Scan({bestKind},edits={editCount},docs={docCount},d={depth}) edit=[{bestL:F0},{bestT:F0},{bestR:F0},{bestB:F0}] card=[{cL:F0},{cT:F0},{cR:F0},{cB:F0}]";
+            debug = $"UIA3-Scan({bestKind},inputs={count},d={depth}) edit=[{bestL:F0},{bestT:F0},{bestR:F0},{bestB:F0}] card=[{cL:F0},{cT:F0},{cR:F0},{cB:F0}]";
             return railRight - railLeft >= 150;
         }
         finally
         {
+            SafeRelease(ref nodes);
             SafeRelease(ref bestEdit);
             SafeRelease(ref root);
         }
     }
 
+    private static bool IsValidComposerCardRect(
+        double l, double t, double r, double b,
+        double winLeft, double winTop, double winRight, double winBottom)
+    {
+        double winW = winRight - winLeft;
+        double winH = winBottom - winTop;
+        double w = r - l;
+        double h = b - t;
+        double distToBottom = winBottom - b;
+
+        return l >= winLeft - 4 &&
+               r <= winRight + 4 &&
+               t >= winTop + 20 &&
+               b <= winBottom + 6 &&
+               w >= 160 &&
+               w <= winW * 0.96 &&
+               h >= 36 &&
+               h <= winH * 0.78 &&
+               distToBottom >= 0 &&
+               distToBottom <= 260;
+    }
+
     private static bool TryScoreComposerCandidate(
         IUIAutomationElement node,
-        bool strictDocMode,
         double scaleX,
         double scaleY,
         double winLeft,
@@ -761,16 +887,13 @@ internal sealed class ComposerTracker : IDisposable
 
         int ctrlType = node.CurrentControlType;
         string ariaRole = (SafeGetString(() => node.CurrentAriaRole) ?? string.Empty).Trim().ToLowerInvariant();
-        bool isEditLike = ctrlType == UIA_EditControlTypeId || ariaRole == "textbox";
-        bool isFocusable = node.CurrentIsKeyboardFocusable != 0;
-        bool hasFocus = node.CurrentHasKeyboardFocus != 0;
+        bool isInputType =
+            ctrlType == UIA_EditControlTypeId ||
+            ctrlType == UIA_ComboBoxControlTypeId ||
+            ariaRole == "textbox" ||
+            ariaRole == "combobox";
 
-        if (!isEditLike)
-        {
-            if (!strictDocMode) return false;
-            if (!isFocusable && !hasFocus) return false;
-            if (ctrlType != UIA_DocumentControlTypeId && ctrlType != UIA_GroupControlTypeId) return false;
-        }
+        if (!isInputType) return false;
 
         NativeMethods.RECT rect = node.CurrentBoundingRectangle;
         if (!TryToLogicalRect(rect, scaleX, scaleY, out l, out t, out r, out b)) return false;
@@ -781,11 +904,8 @@ internal sealed class ComposerTracker : IDisposable
         double h = b - t;
 
         if (l < winLeft - 6 || r > winRight + 6 || t < winTop + 24 || b > winBottom + 6) return false;
-        if (w < 160 || w > winW * (strictDocMode ? 0.88 : 0.94)) return false;
-
-        // 允许长多行输入框向上扩展（最高占窗口 65%），只要底边仍在窗口底部区域
-        double maxH = strictDocMode ? Math.Min(320, winH * 0.45) : Math.Min(640, winH * 0.65);
-        if (h < 16 || h > maxH) return false;
+        if (w < 160 || w > winW * 0.94) return false;
+        if (h < 16 || h > Math.Min(640, winH * 0.65)) return false;
 
         double distToBottom = winBottom - b;
         if (distToBottom < 4 || distToBottom > 250) return false;
@@ -805,25 +925,28 @@ internal sealed class ComposerTracker : IDisposable
         }
 
         bool hasChatKeyword =
-            meta.Contains("ask") || meta.Contains("chat") || meta.Contains("message") ||
-            meta.Contains("prompt") || meta.Contains("composer") || meta.Contains("anything") ||
-            meta.Contains("input") || meta.Contains("对话") || meta.Contains("输入") ||
-            meta.Contains("消息") || meta.Contains("发送");
+            meta.Contains("message input") || meta.Contains("ask") || meta.Contains("chat") ||
+            meta.Contains("message") || meta.Contains("prompt") || meta.Contains("composer") ||
+            meta.Contains("anything") || meta.Contains("input") || meta.Contains("对话") ||
+            meta.Contains("输入") || meta.Contains("消息") || meta.Contains("发送");
 
-        if (strictDocMode && !isEditLike && !hasChatKeyword && ctrlType == UIA_GroupControlTypeId)
+        bool hasFocus = node.CurrentHasKeyboardFocus != 0;
+        bool isFocusable = node.CurrentIsKeyboardFocusable != 0;
+
+        // 排除底部模型选择下拉框等小 ComboBox（高度通常 < 30 且无输入关键词）
+        if ((ctrlType == UIA_ComboBoxControlTypeId || ariaRole == "combobox") && !hasChatKeyword && w < 260)
         {
-            // Group 兜底时要求必须带明显输入关键词或焦点，防止误中普通容器
-            if (!hasFocus || h > 220) return false;
+            return false;
         }
 
-        score = (isEditLike ? 130.0 : 82.0) - distToBottom * 0.55;
+        score = 120.0 - distToBottom * 0.55;
         if (hasFocus) score += 60.0;
         if (isFocusable) score += 28.0;
-        if (w >= 260 && w <= 1160) score += 22.0;
-        if (hasChatKeyword) score += 55.0;
+        if (w >= 260 && w <= 1160) score += 24.0;
+        if (hasChatKeyword) score += 70.0;
+        if (name.Contains("message input")) score += 60.0;
 
-        kind = isEditLike ? (ctrlType == UIA_EditControlTypeId ? "Edit" : "AriaTextbox")
-            : (ctrlType == UIA_DocumentControlTypeId ? "Doc" : "Group");
+        kind = ctrlType == UIA_ComboBoxControlTypeId ? "ComboBox" : "Edit";
         return true;
     }
 
@@ -844,7 +967,8 @@ internal sealed class ComposerTracker : IDisposable
         out double cardT,
         out double cardR,
         out double cardB,
-        out int walkedDepth)
+        out int walkedDepth,
+        out bool hitOfficialAid)
     {
         double winW = winRight - winLeft;
         double winH = winBottom - winTop;
@@ -856,6 +980,7 @@ internal sealed class ComposerTracker : IDisposable
         cardT = editT - 12.0;
         cardB = editB;
         walkedDepth = 0;
+        hitOfficialAid = false;
 
         IUIAutomationElement? bestCard = null;
         double prevL = editL;
@@ -863,39 +988,56 @@ internal sealed class ComposerTracker : IDisposable
         double prevT = editT;
 
         IUIAutomationElement? cur = editNode;
-        bool ownsCur = false;
-
-        try
+        for (int depth = 0; depth < 10; depth++)
         {
-            for (int depth = 0; depth < 10; depth++)
+            IUIAutomationElement? parent = SafeGetParent(cur);
+            if (parent is null || (rootNode is not null && SafeCompare(parent, rootNode)))
             {
-                IUIAutomationElement? parent = SafeGetParent(cur);
-                if (ownsCur)
-                {
-                    SafeRelease(ref cur);
-                    ownsCur = false;
-                }
+                SafeRelease(ref parent);
+                break;
+            }
 
-                if (parent is null || (rootNode is not null && SafeCompare(parent, rootNode)))
-                {
-                    SafeRelease(ref parent);
-                    break;
-                }
+            bool accepted = false;
+            bool stopAfterAccept = false;
+            try
+            {
+                string aid = SafeGetString(() => parent.CurrentAutomationId) ?? string.Empty;
+                string cls = SafeGetString(() => parent.CurrentClassName) ?? string.Empty;
+                bool isOfficialCard =
+                    string.Equals(aid, AntigravityComposerAutomationId, StringComparison.OrdinalIgnoreCase) ||
+                    cls.Contains("surface-composer", StringComparison.OrdinalIgnoreCase);
 
-                bool accepted = false;
-                try
+                NativeMethods.RECT pr = parent.CurrentBoundingRectangle;
+                if (TryToLogicalRect(pr, scaleX, scaleY, out double pl, out double pt, out double pri, out double pb))
                 {
-                    NativeMethods.RECT pr = parent.CurrentBoundingRectangle;
-                    if (TryToLogicalRect(pr, scaleX, scaleY, out double pl, out double pt, out double pri, out double pb))
+                    if (isOfficialCard && IsValidComposerCardRect(pl, pt, pri, pb, winLeft, winTop, winRight, winBottom))
+                    {
+                        SafeRelease(ref bestCard);
+                        bestCard = parent;
+                        cardL = pl;
+                        cardR = pri;
+                        cardT = pt;
+                        cardB = pb;
+                        prevL = pl;
+                        prevR = pri;
+                        prevT = pt;
+                        walkedDepth = depth + 1;
+                        cur = parent;
+                        accepted = true;
+                        if (string.Equals(aid, AntigravityComposerAutomationId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hitOfficialAid = true;
+                            stopAfterAccept = true;
+                        }
+                    }
+                    else
                     {
                         double pw = pri - pl;
                         double ph = pb - pt;
-
                         double leftGrow = prevL - pl;
                         double rightGrow = pri - prevR;
                         double topGrow = prevT - pt;
 
-                        // 若单层父容器同时把左右各扩出去 > 55px 且总宽暴涨 > 140px，说明已跳出圆角输入框卡片进入整栏容器
                         bool jumpedOutToColumn = leftGrow > 55 && rightGrow > 55 && (pw - (prevR - prevL)) > 140;
 
                         bool horizontallyReasonable =
@@ -907,7 +1049,6 @@ internal sealed class ComposerTracker : IDisposable
                             (editL - pl) <= 140 &&
                             (pri - editR) <= 180;
 
-                        // 纵向同时兼容 1 行短输入框与 15 行长输入框：关注卡片相对输入区的额外余量，而不是写死绝对高度
                         bool verticallyTightCard =
                             pt <= editT + 2 &&
                             (editT - pt) <= 44 &&
@@ -930,28 +1071,25 @@ internal sealed class ComposerTracker : IDisposable
                             prevT = pt;
                             walkedDepth = depth + 1;
                             cur = parent;
-                            ownsCur = false; // 所有权归 bestCard
                             accepted = true;
                         }
                     }
                 }
-                catch
-                {
-                    // 跳过异常父节点
-                }
-
-                if (!accepted)
-                {
-                    SafeRelease(ref parent);
-                    break;
-                }
             }
-        }
-        finally
-        {
-            if (ownsCur)
+            catch
             {
-                SafeRelease(ref cur);
+                // 跳过异常父节点
+            }
+
+            if (!accepted)
+            {
+                SafeRelease(ref parent);
+                break;
+            }
+
+            if (stopAfterAccept)
+            {
+                break;
             }
         }
 
@@ -992,7 +1130,6 @@ internal sealed class ComposerTracker : IDisposable
         {
             try
             {
-                // Chromium 识别 lParam=1 与 OBJID_CLIENT(-4) 作为屏幕阅读器/UIA 激活信号
                 NativeMethods.SendMessageTimeout(
                     h, NativeMethods.WM_GETOBJECT, IntPtr.Zero, new IntPtr(1),
                     NativeMethods.SMTO_ABORTIFHUNG, 120, out _);
@@ -1017,18 +1154,20 @@ internal sealed class ComposerTracker : IDisposable
         return true;
     }
 
-    private void SetCache(IntPtr hwnd, IUIAutomationElement editEl, IUIAutomationElement? cardEl)
+    private void SetCache(IntPtr hwnd, IUIAutomationElement? editEl, IUIAutomationElement? cardEl, bool directCard)
     {
         ClearCache();
         _cachedHwnd = hwnd;
         _cachedEdit = editEl;
         _cachedCard = cardEl;
+        _cachedDirectCard = directCard;
     }
 
     private void ClearCache()
     {
         SafeRelease(ref _cachedCard);
         SafeRelease(ref _cachedEdit);
+        _cachedDirectCard = false;
     }
 
     private IUIAutomationElement? SafeElementFromHandle(IntPtr hwnd)

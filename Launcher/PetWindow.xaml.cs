@@ -182,7 +182,7 @@ public partial class PetWindow : Window
     private bool _isClosing;
 
     // 通过原生 COM UIA3 后台线程实时追踪 Antigravity 对话输入框卡片
-    private readonly ComposerTracker _composerTracker = new();
+    private readonly ComposerTracker _composerTracker;
     private string _lastWrittenDebugSnapshot = string.Empty;
     private bool _hasPrevRail;
     private bool _prevRailFromUia;
@@ -224,6 +224,7 @@ public partial class PetWindow : Window
         _enforceMaximizeUntilSec = enforceMaximizeAfterLaunch && !standaloneTest ? 6.5 : 0.0;
         _ensureMaxEvent = !standaloneTest ? AntigravityProcessManager.OpenOrCreateEnsureMaxEvent() : null;
         _soundPlayer = new PetSoundPlayer(rootDir);
+        _composerTracker = new ComposerTracker();
         _railPos = Math.Clamp(_config.Pet.RailPos, 0.0, 1.0);
 
         InitializeComponent();
@@ -699,9 +700,8 @@ public partial class PetWindow : Window
         _railUsableSpan = Math.Max(0.0, maxSpriteLeft - minSpriteLeft);
 
         double spriteLeft = minSpriteLeft + Math.Clamp(_railPos, 0.0, 1.0) * _railUsableSpan;
-        // UIA3 直接对齐到圆角输入框卡片顶边，+4px 补偿立绘底部 1~3px 透明边距，让双脚稳稳踩在边框上
-        double footContactBias = fromUia ? 4.0 : 6.0;
-        double spriteBottom = railTop + footContactBias + Math.Clamp(_config.Pet.RailOffsetY, -220.0, 220.0);
+        // UIA3 直接对齐到 antigravity.agentSidePanelInputBox 圆角卡片顶边（+6px 贴合底部像素，与此前校准高度完全一致）
+        double spriteBottom = railTop + 6.0 + Math.Clamp(_config.Pet.RailOffsetY, -220.0, 220.0);
 
         double minLeftBound = _lastWinLeft + 4.0 - visualInsetX;
         double maxLeftBound = Math.Max(minLeftBound, _lastWinRight - petSize - 4.0 + visualInsetX);
@@ -1539,7 +1539,7 @@ public partial class PetWindow : Window
 
         if (hasComposer)
         {
-            _config.Pet.RailOffsetY = Math.Round(Math.Clamp(spriteBottom - (cTop + 4.0), -220.0, 220.0), 1);
+            _config.Pet.RailOffsetY = Math.Round(Math.Clamp(spriteBottom - (cTop + 6.0), -220.0, 220.0), 1);
             double minL = (cLeft - extraHalfW) - visualInsetX - 2.0;
             double maxL = Math.Max(minL, (cRight + extraHalfW) - petSize + visualInsetX + 2.0);
             double span = maxL - minL;
