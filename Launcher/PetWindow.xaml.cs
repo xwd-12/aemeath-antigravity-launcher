@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -123,10 +122,36 @@ public partial class PetWindow : Window
     private double _hopStartSec = -10.0;
     private double _landStartSec = -10.0;
     private double _flipStartSec = -10.0;
+    private double _elevatorStartSec = -10.0;
+    private int _elevatorDir;
+    private double _hoverGreetStartSec = -10.0;
+    private double _lastHoverGreetSec = -10.0;
+    private double _railShiftSway;
     private bool _flipSwappedSkin;
     private string _pendingSkinAfterFlip = SkinSword;
     private bool _isHovered;
     private bool _isBubbleVisible;
+
+    // 鲜活待机小动作状态机（拒绝匀速滑动，保持自然灵动）
+    private enum IdleActionKind
+    {
+        None,
+        PeekTilt,
+        DoubleHop,
+        CozyStretch,
+        RhythmSway,
+        SleepyNod,
+        SpinFlourish
+    }
+
+    private IdleActionKind _idleAction = IdleActionKind.None;
+    private IdleActionKind _lastIdleAction = IdleActionKind.None;
+    private double _idleActionStartSec = -10.0;
+    private double _idleActionDuration = 1.0;
+    private double _nextIdleActionSec = 4.5;
+    private string _emoteSymbol = string.Empty;
+    private double _emoteStartSec = -10.0;
+    private double _emoteDuration = 1.2;
 
     // 窗口锚定与对话框上沿轨道状态
     private bool _userHidden;
@@ -156,19 +181,13 @@ public partial class PetWindow : Window
     private int _missingProcessTicks;
     private bool _isClosing;
 
-    // 通过 Windows UI Automation 自动探测 Antigravity 对话输入框上沿
-    private readonly object _composerLock = new();
-    private bool _hasComposerBounds;
-    private double _composerLeft;
-    private double _composerRight;
-    private double _composerTop;
-    private string _lastUiaDebugLine = "none";
+    // 通过原生 COM UIA3 后台线程实时追踪 Antigravity 对话输入框卡片
+    private readonly ComposerTracker _composerTracker = new();
     private string _lastWrittenDebugSnapshot = string.Empty;
-    private int _uiaProbeBusy;
-    private long _lastUiaProbeMs;
-    private IntPtr _lastTargetHwnd;
-    private double _lastProbeWinW;
-    private double _lastProbeWinH;
+    private bool _hasPrevRail;
+    private bool _prevRailFromUia;
+    private double _prevRailTop;
+    private double _prevRailCenterX;
 
     // 对话框上沿水平位置与非人机“小跳步”状态
     private double _railPos;
@@ -272,6 +291,7 @@ public partial class PetWindow : Window
     {
         _lastFrameSec = _animClock.Elapsed.TotalSeconds;
         _nextHopSec = _lastFrameSec + 6.0 + _rng.NextDouble() * 5.0;
+        _nextIdleActionSec = _lastFrameSec + 3.2 + _rng.NextDouble() * 2.5;
         CompositionTarget.Rendering += OnAnimationFrame;
 
         _trackTimer = new DispatcherTimer
@@ -308,6 +328,7 @@ public partial class PetWindow : Window
 
         PetSpriteContainer.Width = size;
         PetSpriteContainer.Height = size;
+        EmoteBadge.Margin = new Thickness(size * 0.62, 0, 0, size - 6);
 
         Width = Math.Max(size + 162, 260);
         Height = size + 84;
@@ -345,6 +366,7 @@ public partial class PetWindow : Window
         _miSkinBlank = CreateMenuItem("切换：空眼小爱", () => StartSkinFlip(SkinBlank, playSound: true));
         menu.Items.Add(_miSkinSword);
         menu.Items.Add(_miSkinBlank);
+        menu.Items.Add(CreateMenuItem("做个小动作", () => TriggerRandomIdleAction(playChime: true)));
         menu.Items.Add(new Separator { Style = sepStyle });
 
         _miPatrol = CreateMenuItem("偶尔在对话框上沿小跳溜达", TogglePatrol);
@@ -529,6 +551,7 @@ public partial class PetWindow : Window
             !NativeMethods.IsWindowVisible(targetHwnd) ||
             NativeMethods.IsIconic(targetHwnd))
         {
+            _composerTracker.UpdateTargetWindow(IntPtr.Zero, 1, 1, 0, 0, 0, 0, active: false);
             SetPetVisible(false);
             return;
         }
@@ -544,6 +567,7 @@ public partial class PetWindow : Window
         bool shouldShow = !_userHidden && (isAntigravityFg || isSelfFg || _isDragging || _isMenuOpen);
         if (!shouldShow)
         {
+            _composerTracker.UpdateTargetWindow(targetHwnd, _currentScaleX, _currentScaleY, _lastWinLeft, _lastWinTop, _lastWinRight, _lastWinBottom, active: false);
             SetPetVisible(false);
             return;
         }
@@ -569,268 +593,16 @@ public partial class PetWindow : Window
         _lastWinBottom = rect.Bottom / _currentScaleY;
         _hasTargetBounds = true;
 
-        MaybeScheduleComposerProbe(targetHwnd);
+        _composerTracker.UpdateTargetWindow(
+            targetHwnd, _currentScaleX, _currentScaleY,
+            _lastWinLeft, _lastWinTop, _lastWinRight, _lastWinBottom,
+            active: true);
 
         if (!_isCalibratingRail)
         {
             ApplyWindowPositionFromTargetBounds();
         }
         SetPetVisible(true);
-    }
-
-    private void MaybeScheduleComposerProbe(IntPtr targetHwnd)
-    {
-        long nowMs = Environment.TickCount64;
-        double winW = _lastWinRight - _lastWinLeft;
-        double winH = _lastWinBottom - _lastWinTop;
-        bool geometryChanged =
-            targetHwnd != _lastTargetHwnd ||
-            Math.Abs(winW - _lastProbeWinW) > 6.0 ||
-            Math.Abs(winH - _lastProbeWinH) > 6.0;
-
-        if (!geometryChanged && nowMs - _lastUiaProbeMs < 900)
-        {
-            return;
-        }
-
-        if (Interlocked.CompareExchange(ref _uiaProbeBusy, 1, 0) != 0)
-        {
-            return;
-        }
-
-        _lastUiaProbeMs = nowMs;
-        _lastTargetHwnd = targetHwnd;
-        _lastProbeWinW = winW;
-        _lastProbeWinH = winH;
-
-        double scaleX = _currentScaleX;
-        double scaleY = _currentScaleY;
-        double winLeft = _lastWinLeft;
-        double winTop = _lastWinTop;
-        double winRight = _lastWinRight;
-        double winBottom = _lastWinBottom;
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                bool found = TryFindComposerRectViaUia(
-                    targetHwnd, scaleX, scaleY, winLeft, winTop, winRight, winBottom,
-                    out double cLeft, out double cRight, out double cTop, out string uiaDebug);
-
-                lock (_composerLock)
-                {
-                    _lastUiaDebugLine = uiaDebug;
-                    if (found)
-                    {
-                        _composerLeft = cLeft;
-                        _composerRight = cRight;
-                        _composerTop = cTop;
-                        _hasComposerBounds = true;
-                    }
-                    else
-                    {
-                        _hasComposerBounds = false;
-                    }
-                }
-            }
-            catch
-            {
-                // UIA 探测失败时静默回退到固定轨道
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _uiaProbeBusy, 0);
-            }
-        });
-    }
-
-    private static bool TryFindComposerRectViaUia(
-        IntPtr hwnd,
-        double scaleX,
-        double scaleY,
-        double winLeft,
-        double winTop,
-        double winRight,
-        double winBottom,
-        out double railLeft,
-        out double railRight,
-        out double railTop,
-        out string debugInfo)
-    {
-        railLeft = 0;
-        railRight = 0;
-        railTop = 0;
-        debugInfo = "no-root";
-
-        AutomationElement? root = AutomationElement.FromHandle(hwnd);
-        if (root is null) return false;
-
-        double winW = winRight - winLeft;
-        double winH = winBottom - winTop;
-        if (winW < 260 || winH < 200)
-        {
-            debugInfo = $"win-too-small:{winW:F0}x{winH:F0}";
-            return false;
-        }
-
-        // 先匹配 Edit 控件；若 Electron 将 contenteditable 暴露为小尺寸可聚焦 Document，则作二次精准兜底
-        AutomationElement? bestNode = null;
-        double bestScore = double.NegativeInfinity;
-        double bestL = 0, bestT = 0, bestR = 0, bestB = 0;
-        string bestType = "";
-        int scannedEditCount = 0;
-        int scannedDocCount = 0;
-
-        void EvaluateCandidates(AutomationElementCollection? nodes, bool strictSmallDocOnly)
-        {
-            if (nodes is null) return;
-            for (int i = 0; i < nodes.Count; i++)
-            {
-                AutomationElement? node = nodes[i];
-                if (node is null) continue;
-
-                try
-                {
-                    if (node.Current.IsOffscreen || !node.Current.IsEnabled) continue;
-                    if (strictSmallDocOnly && !node.Current.IsKeyboardFocusable) continue;
-
-                    Rect r = node.Current.BoundingRectangle;
-                    if (r.IsEmpty || double.IsNaN(r.Left) || r.Width <= 0 || r.Height <= 0) continue;
-
-                    double l = r.Left / scaleX;
-                    double t = r.Top / scaleY;
-                    double ri = r.Right / scaleX;
-                    double b = r.Bottom / scaleY;
-                    double w = ri - l;
-                    double h = b - t;
-
-                    if (l < winLeft - 4 || ri > winRight + 4 || t < winTop || b > winBottom + 4) continue;
-                    if (w < 170 || w > winW * (strictSmallDocOnly ? 0.85 : 0.90)) continue;
-                    double maxH = strictSmallDocOnly ? 160.0 : Math.Min(300, winH * 0.38);
-                    if (h < 18 || h > maxH) continue;
-
-                    // 必须位于窗口下半部的聊天输入框区域
-                    double distToBottom = winBottom - b;
-                    if (t < winTop + winH * (strictSmallDocOnly ? 0.55 : 0.50)) continue;
-                    if (distToBottom < 8 || distToBottom > 240) continue;
-
-                    string name = (node.Current.Name ?? string.Empty).ToLowerInvariant();
-                    if (name.Contains("editor content") || name.Contains("terminal") ||
-                        name.Contains("find") || name.Contains("search") || name.Contains("replace"))
-                    {
-                        continue;
-                    }
-
-                    double score = (strictSmallDocOnly ? 90.0 : 120.0) - distToBottom * 0.65;
-                    if (node.Current.IsKeyboardFocusable) score += 30.0;
-                    if (w >= 260 && w <= 1040) score += 20.0;
-                    if (name.Contains("ask") || name.Contains("chat") || name.Contains("message") ||
-                        name.Contains("prompt") || name.Contains("input") || name.Contains("对话") ||
-                        name.Contains("输入") || name.Contains("消息") || name.Contains("anything"))
-                    {
-                        score += 50.0;
-                    }
-
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        bestNode = node;
-                        bestL = l;
-                        bestT = t;
-                        bestR = ri;
-                        bestB = b;
-                        bestType = strictSmallDocOnly ? "Document" : "Edit";
-                    }
-                }
-                catch
-                {
-                    // 跳过已失效节点
-                }
-            }
-        }
-
-        var editCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
-        AutomationElementCollection? editNodes = root.FindAll(TreeScope.Descendants, editCond);
-        scannedEditCount = editNodes?.Count ?? 0;
-        EvaluateCandidates(editNodes, strictSmallDocOnly: false);
-
-        if (bestNode is null)
-        {
-            var docCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
-            AutomationElementCollection? docNodes = root.FindAll(TreeScope.Descendants, docCond);
-            scannedDocCount = docNodes?.Count ?? 0;
-            EvaluateCandidates(docNodes, strictSmallDocOnly: true);
-        }
-
-        if (bestNode is null)
-        {
-            debugInfo = $"not-found(edits={scannedEditCount},docs={scannedDocCount})";
-            return false;
-        }
-
-        railLeft = bestL;
-        railRight = bestR;
-        // 基准顶边先贴近输入区顶部（避免凭空抬高 12px 浮空）
-        railTop = bestT - 8.0;
-        int walkedDepth = 0;
-        double bestW = bestR - bestL;
-
-        // 向上查找最多 7 层外层圆角对话框卡片：横向完整包住卡片左右边，纵向严格限制在输入框卡片内
-        try
-        {
-            AutomationElement? cur = bestNode;
-            for (int depth = 0; depth < 7; depth++)
-            {
-                AutomationElement? parent = TreeWalker.RawViewWalker.GetParent(cur);
-                if (parent is null || parent == root) break;
-
-                Rect pr = parent.Current.BoundingRectangle;
-                if (!pr.IsEmpty && !double.IsNaN(pr.Left) && pr.Width > 0 && pr.Height > 0)
-                {
-                    double pl = pr.Left / scaleX;
-                    double pt = pr.Top / scaleY;
-                    double pri = pr.Right / scaleX;
-                    double pb = pr.Bottom / scaleY;
-                    double pw = pri - pl;
-                    double ph = pb - pt;
-
-                    bool horizontallyReasonable =
-                        pl >= winLeft + 4 &&
-                        pri <= winRight - 4 &&
-                        pw >= bestW - 4 &&
-                        pw <= Math.Min(winW * 0.90, bestW + 260) &&
-                        (bestL - pl) <= 160 &&
-                        (pri - bestR) <= 180;
-
-                    bool verticallyTightCard =
-                        ph <= Math.Min(260, winH * 0.36) &&
-                        pt >= bestT - 34 &&
-                        pt <= bestT + 2 &&
-                        pb >= bestB - 2 &&
-                        pb <= winBottom - 2;
-
-                    if (horizontallyReasonable && verticallyTightCard)
-                    {
-                        railLeft = Math.Min(railLeft, pl);
-                        railRight = Math.Max(railRight, pri);
-                        // 顶边不越过 bestT-12，防止外层透明 padding / mascot 舞台把小爱顶高
-                        railTop = Math.Max(pt, bestT - 12.0);
-                        walkedDepth = depth + 1;
-                        cur = parent;
-                        continue;
-                    }
-                }
-                break;
-            }
-        }
-        catch
-        {
-            // 保留已匹配的输入框边框
-        }
-
-        debugInfo = $"UIA({bestType},edits={scannedEditCount},docs={scannedDocCount}) edit=[{bestL:F0},{bestT:F0},{bestR:F0},{bestB:F0}] depth={walkedDepth} card=[{railLeft:F0},{railTop:F0},{railRight:F0}]";
-        return railRight - railLeft >= 160;
     }
 
     private double GetSpriteHorizontalInset(double petSize)
@@ -846,18 +618,17 @@ public partial class PetWindow : Window
         return Math.Max(0.0, (petSize - renderedW) * 0.5);
     }
 
-    private void GetEffectiveRailBounds(out double railLeft, out double railRight, out double railTop, out bool fromUia)
+    private void GetEffectiveRailBounds(out double railLeft, out double railRight, out double railTop, out bool fromUia, out string uiaDebugLine)
     {
-        lock (_composerLock)
+        ComposerTracker.Snapshot snap = _composerTracker.GetLatestSnapshot();
+        uiaDebugLine = snap.DebugLine;
+        if (snap.HasBounds && snap.Right - snap.Left >= 150)
         {
-            if (_hasComposerBounds && _composerRight - _composerLeft >= 160)
-            {
-                railLeft = _composerLeft;
-                railRight = _composerRight;
-                railTop = _composerTop;
-                fromUia = true;
-                return;
-            }
+            railLeft = snap.Left;
+            railRight = snap.Right;
+            railTop = snap.Top;
+            fromUia = true;
+            return;
         }
 
         // 回退轨道：更贴合 Antigravity 常见对话框宽度（默认约 56% 窗宽，上限 880px），高度默认 116px
@@ -879,11 +650,48 @@ public partial class PetWindow : Window
         double spriteBottomInset = 6.0;
         double visualInsetX = GetSpriteHorizontalInset(petSize);
 
-        GetEffectiveRailBounds(out double railLeft, out double railRight, out double railTop, out bool fromUia);
+        GetEffectiveRailBounds(out double railLeft, out double railRight, out double railTop, out bool fromUia, out string uiaDebugLine);
 
         double extraHalfW = Math.Clamp(_config.Pet.RailExtraWidth, -160.0, 320.0) * 0.5;
         double effLeft = railLeft - extraHalfW;
         double effRight = railRight + extraHalfW;
+        double effCenterX = (effLeft + effRight) * 0.5;
+
+        // 感知文本框升降（多行输入增高/变矮）与左右平移（侧边栏开关），叠加轻柔联动反馈动作
+        if (_hasPrevRail && fromUia && _prevRailFromUia && !_isDragging && !_isCalibratingRail)
+        {
+            double deltaTop = railTop - _prevRailTop;
+            double deltaCenterX = effCenterX - _prevRailCenterX;
+            double nowSec = _animClock.Elapsed.TotalSeconds;
+
+            if (deltaTop < -6.0)
+            {
+                // 文本框往上长高：立刻跟升避免穿模，并做一个轻快“乘电梯弹起”微动作
+                _elevatorStartSec = nowSec;
+                _elevatorDir = -1;
+            }
+            else if (deltaTop > 6.0)
+            {
+                // 文本框变矮回落：立刻跟降并做落地微缓冲
+                _elevatorStartSec = nowSec;
+                _elevatorDir = 1;
+                TriggerLandingBounce();
+            }
+
+            if (Math.Abs(deltaCenterX) > 14.0)
+            {
+                // 侧边栏开关带动输入框横移：小爱顺惯性轻轻歪身稳住重心
+                _railShiftSway = Math.Clamp(_railShiftSway + Math.Clamp(-deltaCenterX * 0.085, -8.5, 8.5), -10.5, 10.5);
+                if (Math.Abs(deltaCenterX) > 36.0)
+                {
+                    TriggerLandingBounce();
+                }
+            }
+        }
+        _hasPrevRail = true;
+        _prevRailFromUia = fromUia;
+        _prevRailTop = railTop;
+        _prevRailCenterX = effCenterX;
 
         // 补偿正方形容器内透明左右留白，让可见小爱真正走到对话框最左端和最右端
         double minSpriteLeft = effLeft - visualInsetX - 2.0;
@@ -891,7 +699,9 @@ public partial class PetWindow : Window
         _railUsableSpan = Math.Max(0.0, maxSpriteLeft - minSpriteLeft);
 
         double spriteLeft = minSpriteLeft + Math.Clamp(_railPos, 0.0, 1.0) * _railUsableSpan;
-        double spriteBottom = railTop + 6.0 + Math.Clamp(_config.Pet.RailOffsetY, -220.0, 220.0);
+        // UIA3 直接对齐到圆角输入框卡片顶边，+4px 补偿立绘底部 1~3px 透明边距，让双脚稳稳踩在边框上
+        double footContactBias = fromUia ? 4.0 : 6.0;
+        double spriteBottom = railTop + footContactBias + Math.Clamp(_config.Pet.RailOffsetY, -220.0, 220.0);
 
         double minLeftBound = _lastWinLeft + 4.0 - visualInsetX;
         double maxLeftBound = Math.Max(minLeftBound, _lastWinRight - petSize - 4.0 + visualInsetX);
@@ -907,21 +717,15 @@ public partial class PetWindow : Window
         if (Math.Abs(Left - newLeft) > 0.35) Left = newLeft;
         if (Math.Abs(Top - newTop) > 0.35) Top = newTop;
 
-        WriteRailDebugSnapshot(fromUia, effLeft, effRight, railTop, visualInsetX, spriteBottom);
+        WriteRailDebugSnapshot(fromUia, uiaDebugLine, effLeft, effRight, railTop, visualInsetX, spriteBottom);
     }
 
-    private void WriteRailDebugSnapshot(bool fromUia, double effLeft, double effRight, double railTop, double visualInsetX, double spriteBottom)
+    private void WriteRailDebugSnapshot(bool fromUia, string uiaLine, double effLeft, double effRight, double railTop, double visualInsetX, double spriteBottom)
     {
         try
         {
-            string uiaLine;
-            lock (_composerLock)
-            {
-                uiaLine = _lastUiaDebugLine;
-            }
-
             string snapshot =
-                $"source={(fromUia ? "UIA" : "Fallback")} scale={_currentScaleX:F2},{_currentScaleY:F2}\n" +
+                $"source={(fromUia ? "UIA3" : "Fallback")} scale={_currentScaleX:F2},{_currentScaleY:F2}\n" +
                 $"win=[{_lastWinLeft:F0},{_lastWinTop:F0},{_lastWinRight:F0},{_lastWinBottom:F0}] ({_lastWinRight - _lastWinLeft:F0}x{_lastWinBottom - _lastWinTop:F0})\n" +
                 $"probe={uiaLine}\n" +
                 $"rail=[{effLeft:F0}..{effRight:F0}] (w={effRight - effLeft:F0}) top={railTop:F0} spriteBottom={spriteBottom:F0} insetX={visualInsetX:F1} span={_railUsableSpan:F0} offsetY={_config.Pet.RailOffsetY:F0} extraW={_config.Pet.RailExtraWidth:F0}\n";
@@ -1007,6 +811,12 @@ public partial class PetWindow : Window
         double dt = Math.Clamp(t - _lastFrameSec, 0.0, 0.05);
         _lastFrameSec = t;
 
+        // 实时同步 UIA3 最新对话框位置（最高 60 FPS 贴合，防止打字换行或开合侧边栏穿模）
+        if (_hasTargetBounds && !_isDragging && !_isCalibratingRail)
+        {
+            ApplyWindowPositionFromTargetBounds();
+        }
+
         // 0. 拖动中的长拖吐槽与轻柔物理摆动阻尼
         if (_isDragging)
         {
@@ -1024,6 +834,9 @@ public partial class PetWindow : Window
             _dragSwayAngle *= Math.Exp(-dt * 14.0);
             if (Math.Abs(_dragSwayAngle) < 0.05) _dragSwayAngle = 0.0;
         }
+
+        _railShiftSway *= Math.Exp(-dt * 9.5);
+        if (Math.Abs(_railShiftSway) < 0.04) _railShiftSway = 0.0;
 
         // 1. 非人机“弹跳小碎步”（仅在开启溜达且静止空闲时，分段起跳 + 落地微压扁，不匀速滑行）
         double patrolHopY = 0.0;
@@ -1129,11 +942,81 @@ public partial class PetWindow : Window
             }
         }
 
-        // 2. 极轻柔呼吸（静止时严格 0° 端正正面）
+        // 2. 极轻柔呼吸（静止时端正正面）
         double breath = Math.Sin(t * 1.9);
         double idleY = _isDragging ? -6.0 : (-1.0 * Math.Sin(t * 1.7));
         double idleScaleY = _isDragging ? 1.04 : (1.0 + 0.012 * breath);
         double idleScaleX = _isDragging ? 0.97 : (1.0 - 0.006 * breath);
+
+        // 2.5 鲜活待机小动作（歪头张望 / 开心连跳 / 伸懒腰 / 摇摆哼歌 / 犯困啄米惊醒 / 原地轻转）
+        double actY = 0.0;
+        double actX = 0.0;
+        double actScaleX = 1.0;
+        double actScaleY = 1.0;
+        double actTilt = 0.0;
+
+        bool canIdleAct = !_isDragging && !_isMenuOpen && !_hopMoving && (t - _flipStartSec >= 0.35);
+        if (!canIdleAct)
+        {
+            _idleAction = IdleActionKind.None;
+        }
+        else
+        {
+            if (_idleAction == IdleActionKind.None && !_isHovered && t >= _nextIdleActionSec)
+            {
+                TriggerRandomIdleAction(playChime: false);
+            }
+
+            if (_idleAction != IdleActionKind.None)
+            {
+                double p = (t - _idleActionStartSec) / _idleActionDuration;
+                if (p >= 1.0)
+                {
+                    _idleAction = IdleActionKind.None;
+                    _nextIdleActionSec = t + 5.2 + _rng.NextDouble() * 5.8;
+                }
+                else
+                {
+                    EvaluateIdleAction(_idleAction, p, out actX, out actY, out actScaleX, out actScaleY, out actTilt);
+                }
+            }
+        }
+
+        // 2.6 鼠标凑近打招呼轻歪头 + 文本框升降联动弹性
+        double greetY = 0.0;
+        double greetTilt = 0.0;
+        double greetScaleY = 1.0;
+        double dtGreet = t - _hoverGreetStartSec;
+        if (dtGreet >= 0 && dtGreet < 0.42)
+        {
+            double p = dtGreet / 0.42;
+            double env = Math.Sin(p * Math.PI);
+            greetY = -4.5 * env;
+            greetTilt = 4.2 * Math.Sin(p * Math.PI);
+            greetScaleY = 1.0 + 0.045 * env;
+        }
+
+        double elevY = 0.0;
+        double elevScaleX = 1.0;
+        double elevScaleY = 1.0;
+        double dtElev = t - _elevatorStartSec;
+        if (dtElev >= 0 && dtElev < 0.28)
+        {
+            double p = dtElev / 0.28;
+            double wave = Math.Sin(p * Math.PI) * (1.0 - p * 0.35);
+            if (_elevatorDir < 0)
+            {
+                // 输入框长高把小爱顶上去：轻盈弹一下
+                elevY = -5.5 * wave;
+                elevScaleX = 1.0 - 0.04 * wave;
+                elevScaleY = 1.0 + 0.065 * wave;
+            }
+            else
+            {
+                elevScaleX = 1.0 + 0.05 * wave;
+                elevScaleY = 1.0 - 0.06 * wave;
+            }
+        }
 
         // 3. 点击弹跳（Squash & Stretch）
         double clickHopY = 0;
@@ -1200,13 +1083,258 @@ public partial class PetWindow : Window
             ApplyPetVisualSettings(saveConfig: true);
         }
 
-        PetAnimTranslate.Y = idleY + patrolHopY + clickHopY;
-        PetAnimScale.ScaleX = idleScaleX * patrolScaleX * clickScaleX * landScaleX * flipScaleX;
-        PetAnimScale.ScaleY = idleScaleY * patrolScaleY * clickScaleY * landScaleY;
-        PetAnimRotate.Angle = _isDragging ? _dragSwayAngle : (patrolTilt + _dragSwayAngle);
+        PetAnimTranslate.X = actX;
+        PetAnimTranslate.Y = idleY + actY + greetY + elevY + patrolHopY + clickHopY;
+        PetAnimScale.ScaleX = idleScaleX * actScaleX * elevScaleX * patrolScaleX * clickScaleX * landScaleX * flipScaleX;
+        PetAnimScale.ScaleY = idleScaleY * actScaleY * greetScaleY * elevScaleY * patrolScaleY * clickScaleY * landScaleY;
+        PetAnimRotate.Angle = _isDragging
+            ? _dragSwayAngle
+            : (actTilt + greetTilt + patrolTilt + _dragSwayAngle + _railShiftSway);
+
+        UpdateEmoteBadge(t);
 
         PetGlowEffect.Opacity = _isHovered || _isDragging ? 0.44 : 0.18;
         PetGlowEffect.BlurRadius = _isHovered || _isDragging ? 15 : 9;
+    }
+
+    private void TriggerRandomIdleAction(bool playChime)
+    {
+        double now = _animClock.Elapsed.TotalSeconds;
+        IdleActionKind[] pool = IsBlankSkin()
+            ? [IdleActionKind.SleepyNod, IdleActionKind.SleepyNod, IdleActionKind.PeekTilt, IdleActionKind.CozyStretch, IdleActionKind.RhythmSway, IdleActionKind.DoubleHop, IdleActionKind.SpinFlourish]
+            : [IdleActionKind.PeekTilt, IdleActionKind.DoubleHop, IdleActionKind.CozyStretch, IdleActionKind.RhythmSway, IdleActionKind.SpinFlourish, IdleActionKind.SleepyNod];
+
+        IdleActionKind chosen = pool[_rng.Next(pool.Length)];
+        if (chosen == _lastIdleAction)
+        {
+            chosen = pool[(_rng.Next(pool.Length) + 1) % pool.Length];
+        }
+
+        _lastIdleAction = chosen;
+        _idleAction = chosen;
+        _idleActionStartSec = now;
+        _idleActionDuration = chosen switch
+        {
+            IdleActionKind.PeekTilt => 1.85,
+            IdleActionKind.DoubleHop => 0.92,
+            IdleActionKind.CozyStretch => 1.75,
+            IdleActionKind.RhythmSway => 2.25,
+            IdleActionKind.SleepyNod => 2.35,
+            IdleActionKind.SpinFlourish => 0.78,
+            _ => 1.2
+        };
+
+        switch (chosen)
+        {
+            case IdleActionKind.DoubleHop:
+            case IdleActionKind.RhythmSway:
+                TriggerEmote("♪", _idleActionDuration * 0.95);
+                break;
+            case IdleActionKind.CozyStretch:
+            case IdleActionKind.SpinFlourish:
+                TriggerEmote("✦", _idleActionDuration * 0.9);
+                break;
+            case IdleActionKind.SleepyNod:
+                TriggerEmote("zZz", 1.65);
+                break;
+            case IdleActionKind.PeekTilt:
+                if (_rng.Next(2) == 0) TriggerEmote("？", 1.2);
+                break;
+        }
+
+        if (playChime)
+        {
+            _soundPlayer.PlayTap(_config.Pet.SoundEnabled);
+        }
+    }
+
+    private static void EvaluateIdleAction(
+        IdleActionKind kind,
+        double p,
+        out double x,
+        out double y,
+        out double scaleX,
+        out double scaleY,
+        out double tilt)
+    {
+        x = 0.0;
+        y = 0.0;
+        scaleX = 1.0;
+        scaleY = 1.0;
+        tilt = 0.0;
+
+        switch (kind)
+        {
+            case IdleActionKind.PeekTilt:
+            {
+                // 先向左好奇歪头停一会，再向右歪头看看，最后轻轻回正
+                if (p < 0.44)
+                {
+                    double k = p / 0.44;
+                    double env = Math.Sin(k * Math.PI);
+                    tilt = -7.2 * env;
+                    x = -2.4 * env;
+                    scaleY = 1.0 + 0.025 * env;
+                }
+                else if (p < 0.88)
+                {
+                    double k = (p - 0.44) / 0.44;
+                    double env = Math.Sin(k * Math.PI);
+                    tilt = 7.2 * env;
+                    x = 2.4 * env;
+                    scaleY = 1.0 + 0.025 * env;
+                }
+                else
+                {
+                    double k = (p - 0.88) / 0.12;
+                    double nod = Math.Sin(k * Math.PI);
+                    scaleX = 1.0 + 0.03 * nod;
+                    scaleY = 1.0 - 0.035 * nod;
+                }
+                break;
+            }
+
+            case IdleActionKind.DoubleHop:
+            {
+                // 连续两下轻快原地蹦跳（第二下略高一点，有真实蓄力与落地缓冲）
+                double seg = p < 0.48 ? p / 0.48 : (p - 0.48) / 0.52;
+                double height = p < 0.48 ? 10.0 : 14.0;
+                double dir = p < 0.48 ? -2.2 : 2.2;
+                if (seg < 0.18)
+                {
+                    double sq = Math.Sin((seg / 0.18) * Math.PI);
+                    scaleX = 1.0 + 0.08 * sq;
+                    scaleY = 1.0 - 0.10 * sq;
+                }
+                else if (seg < 0.80)
+                {
+                    double k = (seg - 0.18) / 0.62;
+                    double arc = Math.Sin(k * Math.PI);
+                    y = -height * arc;
+                    scaleX = 1.0 - 0.05 * arc;
+                    scaleY = 1.0 + 0.075 * arc;
+                    tilt = dir * arc;
+                }
+                else
+                {
+                    double k = (seg - 0.80) / 0.20;
+                    double sq = Math.Sin(k * Math.PI);
+                    scaleX = 1.0 + 0.07 * sq;
+                    scaleY = 1.0 - 0.09 * sq;
+                }
+                break;
+            }
+
+            case IdleActionKind.CozyStretch:
+            {
+                // 伸懒腰：先拉长舒展，再舒服呼气回压
+                if (p < 0.62)
+                {
+                    double k = p / 0.62;
+                    double ease = Math.Sin(k * Math.PI);
+                    scaleY = 1.0 + 0.105 * ease;
+                    scaleX = 1.0 - 0.075 * ease;
+                    y = -3.0 * ease;
+                    tilt = -3.2 * ease;
+                }
+                else
+                {
+                    double k = (p - 0.62) / 0.38;
+                    double ease = Math.Sin(k * Math.PI);
+                    scaleY = 1.0 - 0.065 * ease;
+                    scaleX = 1.0 + 0.055 * ease;
+                    tilt = 1.8 * ease;
+                }
+                break;
+            }
+
+            case IdleActionKind.RhythmSway:
+            {
+                // 轻快节奏摇摆哼歌：平滑包络 × 2.5 拍钟摆 + 双倍频轻点脚
+                double env = Math.Sin(p * Math.PI);
+                double wave = Math.Sin(p * Math.PI * 5.0);
+                double bob = Math.Abs(wave);
+                tilt = 5.6 * wave * env;
+                x = 2.6 * wave * env;
+                y = -2.4 * bob * env;
+                scaleY = 1.0 + 0.028 * bob * env;
+                scaleX = 1.0 - 0.018 * bob * env;
+                break;
+            }
+
+            case IdleActionKind.SleepyNod:
+            {
+                // 犯困小鸡啄米两次，最后突然一个激灵跳醒
+                if (p < 0.72)
+                {
+                    double sub = (p / 0.72) * 2.0;
+                    double cycle = sub - Math.Floor(sub);
+                    double droop = Math.Pow(Math.Sin(cycle * Math.PI), 1.4);
+                    tilt = 6.2 * droop;
+                    scaleY = 1.0 - 0.065 * droop;
+                    scaleX = 1.0 + 0.045 * droop;
+                    y = 1.8 * droop;
+                }
+                else
+                {
+                    double k = (p - 0.72) / 0.28;
+                    double jump = Math.Sin(k * Math.PI);
+                    y = -9.5 * jump;
+                    scaleX = 1.0 - 0.05 * jump;
+                    scaleY = 1.0 + 0.08 * jump;
+                    tilt = -3.5 * jump;
+                }
+                break;
+            }
+
+            case IdleActionKind.SpinFlourish:
+            {
+                // 原地轻盈转一小圈（带微跃起，像在展示木剑或转圈打招呼）
+                double arc = Math.Sin(p * Math.PI);
+                y = -11.0 * arc;
+                scaleX = Math.Cos(p * Math.PI * 2.0);
+                if (Math.Abs(scaleX) < 0.14)
+                {
+                    scaleX = scaleX >= 0 ? 0.14 : -0.14;
+                }
+                scaleY = 1.0 + 0.055 * arc;
+                tilt = 3.0 * Math.Sin(p * Math.PI * 2.0);
+                break;
+            }
+        }
+    }
+
+    private void TriggerEmote(string symbol, double durationSec)
+    {
+        if (_isBubbleVisible) return;
+        _emoteSymbol = symbol;
+        _emoteStartSec = _animClock.Elapsed.TotalSeconds;
+        _emoteDuration = Math.Max(0.5, durationSec);
+        EmoteBadge.Text = symbol;
+    }
+
+    private void UpdateEmoteBadge(double nowSec)
+    {
+        double dt = nowSec - _emoteStartSec;
+        if (string.IsNullOrEmpty(_emoteSymbol) || _isBubbleVisible || _isDragging || dt < 0 || dt >= _emoteDuration)
+        {
+            if (EmoteBadge.Opacity > 0.001)
+            {
+                EmoteBadge.Opacity = 0.0;
+            }
+            return;
+        }
+
+        double p = dt / _emoteDuration;
+        double fadeIn = Math.Min(1.0, p / 0.20);
+        double fadeOut = Math.Min(1.0, (1.0 - p) / 0.28);
+        EmoteBadge.Opacity = Math.Clamp(Math.Min(fadeIn, fadeOut) * 0.94, 0.0, 1.0);
+        EmoteTranslate.Y = -16.0 * p;
+        EmoteTranslate.X = 3.5 * Math.Sin(p * Math.PI * 2.0);
+        double sc = 0.85 + 0.20 * Math.Sin(Math.Min(1.0, p * 2.0) * Math.PI * 0.5);
+        EmoteScale.ScaleX = sc;
+        EmoteScale.ScaleY = sc;
+        EmoteRotate.Angle = 6.0 * Math.Sin(p * Math.PI * 2.0);
     }
 
     private void TriggerHop()
@@ -1403,19 +1531,15 @@ public partial class PetWindow : Window
         double spriteCenterX = spriteLeft + petSize * 0.5;
         double spriteBottom = Top + Height - spriteBottomInset;
 
-        bool hasComposer;
-        double cLeft, cRight, cTop;
-        lock (_composerLock)
-        {
-            hasComposer = _hasComposerBounds && _composerRight - _composerLeft >= 160;
-            cLeft = _composerLeft;
-            cRight = _composerRight;
-            cTop = _composerTop;
-        }
+        ComposerTracker.Snapshot snap = _composerTracker.GetLatestSnapshot();
+        bool hasComposer = snap.HasBounds && snap.Right - snap.Left >= 150;
+        double cLeft = snap.Left;
+        double cRight = snap.Right;
+        double cTop = snap.Top;
 
         if (hasComposer)
         {
-            _config.Pet.RailOffsetY = Math.Round(Math.Clamp(spriteBottom - (cTop + 6.0), -220.0, 220.0), 1);
+            _config.Pet.RailOffsetY = Math.Round(Math.Clamp(spriteBottom - (cTop + 4.0), -220.0, 220.0), 1);
             double minL = (cLeft - extraHalfW) - visualInsetX - 2.0;
             double maxL = Math.Max(minL, (cRight + extraHalfW) - petSize + visualInsetX + 2.0);
             double span = maxL - minL;
@@ -1443,7 +1567,21 @@ public partial class PetWindow : Window
         e.Handled = true;
     }
 
-    private void OnPetMouseEnter(object sender, MouseEventArgs e) => _isHovered = true;
+    private void OnPetMouseEnter(object sender, MouseEventArgs e)
+    {
+        _isHovered = true;
+        double now = _animClock.Elapsed.TotalSeconds;
+        if (!_isDragging && now - _lastHoverGreetSec >= 2.2)
+        {
+            _lastHoverGreetSec = now;
+            _hoverGreetStartSec = now;
+            if (_idleAction == IdleActionKind.None)
+            {
+                TriggerEmote("✦", 0.75);
+            }
+        }
+    }
+
     private void OnPetMouseLeave(object sender, MouseEventArgs e) => _isHovered = false;
 
     private void OnPetMouseWheel(object sender, MouseWheelEventArgs e)
@@ -1581,6 +1719,7 @@ public partial class PetWindow : Window
         _bubbleHideTimer?.Stop();
         _autoSwitchTimer?.Stop();
         _hwndSource?.RemoveHook(WndProc);
+        _composerTracker.Dispose();
         _soundPlayer.Dispose();
         _ensureMaxEvent?.Dispose();
         _ensureMaxEvent = null;

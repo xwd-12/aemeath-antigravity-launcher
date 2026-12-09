@@ -161,5 +161,29 @@
                 </Image.Effect>
             </Image>
         </Grid>
+
+        <!-- 动作轻浮小装饰（独立于翻转容器，避免水平翻转时字符镜像，完全点击穿透） -->
+        <TextBlock x:Name="EmoteBadge"
+                   Text=""
+                   Foreground="#FFE4F1"
+                   FontFamily="Segoe UI Symbol, Microsoft YaHei UI"
+                   FontSize="15"
+                   FontWeight="SemiBold"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Bottom"
+                   Margin="64,0,0,94"
+                   Opacity="0"
+                   IsHitTestVisible="False">
+            <TextBlock.Effect>
+                <DropShadowEffect Color="#CCFF79B0" BlurRadius="8" ShadowDepth="0" Opacity="0.82" />
+            </TextBlock.Effect>
+            <TextBlock.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="EmoteScale" ScaleX="1" ScaleY="1" />
+                    <RotateTransform x:Name="EmoteRotate" Angle="0" />
+                    <TranslateTransform x:Name="EmoteTranslate" X="0" Y="0" />
+                </TransformGroup>
+            </TextBlock.RenderTransform>
+        </TextBlock>
     </Grid>
 </Window>

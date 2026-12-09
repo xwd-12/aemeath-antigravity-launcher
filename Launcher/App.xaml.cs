@@ -105,13 +105,15 @@ public partial class App : Application
                 return;
             }
 
+            string[] coldLaunchArgs = EnsureAccessibilityLaunchArg(passThroughArgs);
+
             AntigravityProcessManager.ResetLaunchDebugLog(rootDir);
             AntigravityProcessManager.LogLaunchDebug(
                 rootDir,
-                $"Cold start: exe='{exePath}' args='{string.Join(" ", passThroughArgs)}' maxOnLaunch={config.MaximizeOnLaunch}");
+                $"Cold start: exe='{exePath}' args='{string.Join(" ", coldLaunchArgs)}' maxOnLaunch={config.MaximizeOnLaunch}");
 
-            // 后台拉起 Antigravity，与开机动画并行冷启动
-            if (!AntigravityProcessManager.LaunchWithArguments(exePath, passThroughArgs, maximize: config.MaximizeOnLaunch))
+            // 后台拉起 Antigravity，与开机动画并行冷启动（附带 Chromium 官方无障碍开关以便小宠实时贴合对话框）
+            if (!AntigravityProcessManager.LaunchWithArguments(exePath, coldLaunchArgs, maximize: config.MaximizeOnLaunch))
             {
                 Shutdown(1);
                 return;
@@ -128,12 +130,26 @@ public partial class App : Application
         mainWindow.Show();
     }
 
+    private static string[] EnsureAccessibilityLaunchArg(string[] args)
+    {
+        if (args.Any(a => a.StartsWith("--force-renderer-accessibility", StringComparison.OrdinalIgnoreCase)))
+        {
+            return args;
+        }
+
+        var list = new List<string>(args.Length + 1);
+        list.AddRange(args);
+        list.Add("--force-renderer-accessibility");
+        return list.ToArray();
+    }
+
     private static bool HasNonDiagnosticLaunchArgs(string[] args)
     {
         foreach (string arg in args)
         {
             if (string.IsNullOrWhiteSpace(arg)) continue;
             if (arg.StartsWith("--remote-debugging-port", StringComparison.OrdinalIgnoreCase)) continue;
+            if (arg.StartsWith("--force-renderer-accessibility", StringComparison.OrdinalIgnoreCase)) continue;
             return true;
         }
         return false;

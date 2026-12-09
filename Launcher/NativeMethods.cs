@@ -30,6 +30,9 @@ internal static class NativeMethods
     public const int MA_NOACTIVATE = 3;
     public const uint WM_SYSCOMMAND = 0x0112;
     public const int SC_MAXIMIZE = 0xF030;
+    public const uint WM_GETOBJECT = 0x003D;
+    public const int OBJID_CLIENT = unchecked((int)0xFFFFFFFC);
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
 
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 
@@ -114,6 +117,26 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd,
+        uint Msg,
+        IntPtr wParam,
+        IntPtr lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out IntPtr lpdwResult);
+
+    [DllImport("oleacc.dll")]
+    public static extern int AccessibleObjectFromWindow(
+        IntPtr hwnd,
+        int dwId,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.IUnknown)] out object? ppvObject);
 
     [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hWnd);
