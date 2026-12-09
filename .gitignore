@@ -1,0 +1,34 @@
+# .NET / Visual Studio build outputs
+Launcher/bin/
+Launcher/obj/
+*.user
+*.suo
+.vs/
+
+# Local runtime config & debug logs (use config.example.json as template)
+config.json
+rail_debug.txt
+
+# Local historical drafts & rendered preview outputs
+archive/
+preview/output/
+
+# Unused legacy / backup image drafts in assets/
+assets/*_orig_backup.*
+assets/*_outpainted_orig.*
+assets/act2_plane.jpg
+assets/act3_snow_you.jpg
+assets/act4_starry_night.jpg
+assets/chibi_moon.png
+assets/hero_mecha.jpg
+assets/outro_watercolor.jpg
+
+# Large local video wallpapers (exceed GitHub 100 MB limit; see wallpaper/README.md)
+wallpaper/*.mp4
+wallpaper/*.webm
+wallpaper/*.mkv
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,36 @@
+{
+  "antigravityPath": "",
+  "maxWaitSeconds": 10,
+  "maximizeOnLaunch": true,
+  "showSubBlessing": true,
+  "cropBottomPercent": {
+    "intro_grass": 0,
+    "hero_mecha": 18,
+    "outro_watercolor": 28
+  },
+  "blessingPos": {
+    "xPercent": 80,
+    "yPercent": 86
+  },
+  "audio": {
+    "mute": true,
+    "volume": 0.72
+  },
+  "pet": {
+    "enabled": true,
+    "skin": "sword",
+    "size": 112,
+    "offsetRight": 48,
+    "offsetBottom": 26,
+    "railPos": 0.5,
+    "railOffsetY": 0,
+    "railExtraWidth": 0,
+    "fallbackRailBottom": 116,
+    "fallbackRailCenterRatio": 0.5,
+    "patrolEnabled": false,
+    "soundEnabled": true,
+    "flipHorizontal": false,
+    "autoRandomSwitch": true,
+    "opacity": 1
+  }
+}

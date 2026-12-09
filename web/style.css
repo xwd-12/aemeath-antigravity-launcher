@@ -1,0 +1,319 @@
+/*
+ * 《鸣潮》爱弥斯「赠予雪中的你」开机动画样式表（V6 · 精简双幕 · 纸飞机归手）
+ * 保留草地手写雪花开场 + 纸飞机优雅回旋揭开原色 4K 星空并精准落回爱弥斯手中
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #09070C;
+  color: #FFF8FA;
+  cursor: default;
+}
+
+.stage-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 44%, #130D17 0%, #09070C 74%);
+  will-change: transform, filter;
+}
+
+.night-backdrop {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 44%, #130D17 0%, #09070C 74%);
+  z-index: 0;
+}
+
+.act-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  will-change: opacity, transform, filter;
+}
+
+/* 第二幕星空垫在下层，第一幕草地在上面随纸飞机羽化扫屏退去 */
+#act2-layer { z-index: 4; }
+#act1-layer { z-index: 6; }
+
+.hidden {
+  display: none !important;
+}
+
+.crop-frame {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.crop-box,
+.camera-rig {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform, filter;
+}
+
+.scene-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center var(--focus-y, 50%);
+  display: block;
+}
+
+.scene-img-center {
+  --focus-y: 50%;
+}
+
+#intro-crop-box {
+  transform-origin: 64% 58%;
+}
+
+#intro-crop-box .scene-img {
+  --focus-y: 50%;
+}
+
+/* 第一幕原图静态纸飞机的天空修补层：3.60s 起飞瞬间显现 */
+.intro-plane-patch {
+  position: absolute;
+  left: 22.02%;
+  top: 15.74%;
+  width: 14.14%;
+  height: 14.42%;
+  object-fit: fill;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
+}
+
+/* 第二幕星夜爱弥斯空手修补层：在纸飞机飞回落手前遮盖原图纸飞机，落手瞬间优雅融隐 */
+.starry-plane-patch {
+  position: absolute;
+  left: 10.0781%;
+  top: 35.4167%;
+  width: 23.4766%;
+  height: 17.0833%;
+  object-fit: fill;
+  opacity: 1;
+  pointer-events: none;
+  will-change: opacity;
+}
+
+/* 无素材时的柔光兜底 */
+.fallback-scene {
+  width: 100%;
+  height: 100%;
+}
+
+.fallback-intro {
+  background:
+    radial-gradient(ellipse 115% 40% at 50% 98%, rgba(19, 13, 23, 0.92) 0%, rgba(19, 13, 23, 0.55) 56%, transparent 76%),
+    radial-gradient(ellipse 68% 42% at 50% 58%, rgba(255, 214, 231, 0.18) 0%, rgba(255, 133, 179, 0.08) 46%, transparent 74%),
+    linear-gradient(180deg, #09070C 0%, #130D17 100%);
+}
+
+.fallback-outro {
+  background:
+    radial-gradient(circle at 64% 32%, rgba(164, 198, 255, 0.22) 0%, rgba(255, 160, 200, 0.14) 38%, transparent 72%),
+    linear-gradient(180deg, #101324 0%, #09070C 100%);
+}
+
+/* 第一幕四周柔和暗角 */
+.radial-feather-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 90% 86% at 50% 48%,
+      transparent 56%,
+      rgba(19, 13, 23, 0.16) 84%,
+      rgba(9, 7, 12, 0.42) 100%);
+  z-index: 2;
+}
+
+/* 第二幕星空极克制边缘聚光（保留原色通透感，仅在右下文字留白区略压暗增强可读性） */
+.starry-edge-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    radial-gradient(ellipse 92% 88% at 52% 44%,
+      transparent 58%,
+      rgba(9, 10, 22, 0.26) 88%,
+      rgba(7, 8, 16, 0.52) 100%),
+    radial-gradient(ellipse 42% 30% at 81% 86%,
+      rgba(8, 11, 24, 0.52) 0%,
+      rgba(8, 11, 24, 0.20) 56%,
+      transparent 100%);
+}
+
+/* 第一幕后半段情绪转冷薄纱 */
+.act1-cool-veil {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(ellipse 72% 62% at 50% 48%,
+      rgba(255, 214, 231, 0.08) 0%,
+      rgba(255, 133, 179, 0.05) 36%,
+      rgba(19, 13, 23, 0.60) 78%,
+      rgba(9, 7, 12, 0.86) 100%),
+    linear-gradient(180deg, rgba(9, 7, 12, 0.40) 0%, rgba(19, 13, 23, 0.52) 100%);
+  will-change: opacity;
+}
+
+/* 第一幕 PV 景深出字（手写雪花招牌字 + 副标题） */
+.title-container {
+  position: absolute;
+  left: 50%;
+  top: 58%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  z-index: 4;
+  pointer-events: none;
+  width: 90vw;
+}
+
+.title-calligraphy-img {
+  display: block;
+  margin: 0 auto;
+  width: min(62vw, 780px);
+  height: auto;
+  opacity: 0;
+  filter:
+    blur(12px)
+    drop-shadow(0 0 22px rgba(255, 214, 231, 0.42))
+    drop-shadow(0 6px 26px rgba(9, 7, 12, 0.58));
+  transform: scale(0.92);
+  will-change: opacity, filter, transform;
+}
+
+.title-main {
+  margin: 0;
+  font-family: "Source Han Serif SC", "Noto Serif SC", "Noto Serif CJK SC", "STZhongsong", "FangSong", "SimSun", serif;
+  font-weight: 300;
+  font-size: clamp(28px, 3.4vw, 52px);
+  color: #FFF8FA;
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+  text-shadow:
+    0 2px 18px rgba(19, 13, 23, 0.68),
+    0 0 28px rgba(255, 214, 231, 0.52);
+  opacity: 0;
+  filter: blur(12px);
+  transform: scale(0.92);
+  will-change: opacity, filter, transform;
+}
+
+.title-main[hidden] {
+  display: none;
+}
+
+.act1-subtitle {
+  margin: 14px 0 0;
+  font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-weight: 300;
+  font-size: clamp(10px, 0.95vw, 14px);
+  letter-spacing: 0.46em;
+  padding-left: 0.46em;
+  text-transform: uppercase;
+  color: rgba(255, 248, 250, 0.88);
+  text-shadow:
+    0 2px 12px rgba(9, 7, 12, 0.72),
+    0 0 18px rgba(255, 214, 231, 0.35);
+  opacity: 0;
+  transform: translateY(8px);
+  will-change: opacity, transform;
+}
+
+/* 启程祝福落字（干净落于星空右下暗色留白区，强制单行不换行） */
+.blessing-box {
+  position: absolute;
+  left: 80%;
+  top: 86%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  z-index: 12;
+  pointer-events: none;
+  width: max-content;
+}
+
+.blessing-main {
+  margin: 0;
+  white-space: nowrap;
+  font-family: "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", "Georgia", serif;
+  font-style: italic;
+  font-weight: 400;
+  font-size: clamp(28px, 3.1vw, 46px);
+  color: #FFF8FA;
+  letter-spacing: 0.05em;
+  padding-left: 0.05em;
+  opacity: 0;
+  filter: blur(8px);
+  text-shadow:
+    0 2px 16px rgba(7, 10, 24, 0.88),
+    0 0 24px rgba(196, 222, 255, 0.44),
+    0 0 38px rgba(255, 165, 205, 0.34);
+  will-change: opacity, filter, transform, letter-spacing;
+}
+
+.blessing-sub {
+  margin: 8px 0 0;
+  white-space: nowrap;
+  font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-weight: 300;
+  font-size: clamp(9px, 0.78vw, 12px);
+  letter-spacing: 0.32em;
+  padding-left: 0.32em;
+  text-transform: uppercase;
+  color: rgba(238, 245, 255, 0.88);
+  text-shadow:
+    0 2px 12px rgba(7, 10, 24, 0.88),
+    0 0 16px rgba(190, 218, 255, 0.32);
+  opacity: 0;
+  transform: translateY(7px);
+  will-change: opacity, transform;
+}
+
+/* Canvas 一镜到底粒子、3D 纸飞机与星尘尾迹层 */
+.fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 15;
+  pointer-events: none;
+}
+
+/* 顶层极轻 2.5% 水彩冷压纸纹呼吸层 */
+.paper-grain {
+  position: absolute;
+  inset: -4%;
+  z-index: 20;
+  opacity: 0.025;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+  background-repeat: repeat;
+  will-change: transform, opacity;
+}

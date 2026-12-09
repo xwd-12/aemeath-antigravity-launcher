@@ -1,0 +1,17 @@
+<Window x:Class="AemeathLauncher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Aemeath Boot"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        WindowStartupLocation="Manual"
+        Topmost="True"
+        Background="#09070C">
+    <Grid Background="#09070C">
+        <wv2:WebView2 x:Name="BootWebView" />
+    </Grid>
+</Window>

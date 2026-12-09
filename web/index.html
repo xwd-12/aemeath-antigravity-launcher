@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>赠予雪中的你 · Antigravity</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main id="stage-root" class="stage-root">
+    <!-- 全局深暗夜基底 -->
+    <div class="night-backdrop"></div>
+
+    <!-- 第二幕（底层，随纸飞机气流羽化显露）：原汁原味 4K 星夜爱弥斯 + 空手接机修补层 -->
+    <section id="act2-layer" class="act-layer">
+      <div id="act2-camera" class="camera-rig">
+        <img id="img-starry" class="scene-img scene-img-center" alt="" />
+        <!-- 纸飞机飞回落手前无缝隐藏原图指尖纸飞机，让她的手真实“接住”飞来的纸飞机 -->
+        <img id="img-starry-patch" class="starry-plane-patch" alt="" />
+        <div id="fallback-starry" class="fallback-scene fallback-outro hidden"></div>
+      </div>
+      <div class="starry-edge-vignette"></div>
+    </section>
+
+    <!-- 第一幕（顶层，3.82s-4.82s 随纸飞机尾迹柔和羽化退去）：草地特写拉远 + 转冷 + 手写雪花招牌字 -->
+    <section id="act1-layer" class="act-layer">
+      <div id="intro-crop-frame" class="crop-frame">
+        <div id="intro-crop-box" class="crop-box">
+          <img id="img-intro" class="scene-img" alt="" />
+          <!-- 纸飞机起飞瞬间无缝擦除原图静态纸飞机 -->
+          <img id="img-intro-patch" class="intro-plane-patch" alt="" />
+          <div id="fallback-intro" class="fallback-scene fallback-intro hidden"></div>
+        </div>
+      </div>
+      <div id="act1-cool-veil" class="act1-cool-veil"></div>
+      <div class="radial-feather-vignette"></div>
+
+      <!-- 第一幕 PV 景深出字（手写雪花招牌字 + 副标题） -->
+      <div id="title-container" class="title-container">
+        <img id="img-title" class="title-calligraphy-img" alt="赠予雪中的你" />
+        <h1 id="title-fallback" class="title-main" hidden>赠予雪中的你</h1>
+        <p id="act1-subtitle" class="act1-subtitle">FOR YOU WHO WALK IN SNOW</p>
+      </div>
+    </section>
+
+    <!-- 启程祝福落字（位于星空右下深邃留白区，绝不遮挡人物与纸飞机） -->
+    <div id="blessing-box" class="blessing-box">
+      <p id="blessing-main" class="blessing-main">Bon voyage.</p>
+      <p id="blessing-sub" class="blessing-sub">May your path be clear.</p>
+    </div>
+
+    <!-- 一镜到底电影级特效画布：3D 折纸飞翔与回旋接机、星尘尾迹丝带、指尖接机星芒涟漪、三层景深反重力雪尘 -->
+    <canvas id="fx-canvas" class="fx-canvas"></canvas>
+
+    <!-- 顶层极轻 2.5% 水彩冷压纸纹呼吸层 -->
+    <div id="paper-grain" class="paper-grain"></div>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

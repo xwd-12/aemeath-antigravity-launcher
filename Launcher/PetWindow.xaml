@@ -1,0 +1,165 @@
+<Window x:Class="AemeathLauncher.PetWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Aemeath Companion Pet"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        Width="240"
+        Height="200">
+    <Window.Resources>
+        <Style x:Key="AemeathContextMenuStyle" TargetType="ContextMenu">
+            <Setter Property="Background" Value="#F0161120" />
+            <Setter Property="BorderBrush" Value="#88FF85B3" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="4,5" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="3" Opacity="0.55" />
+                            </Border.Effect>
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="AemeathMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#FFF8FA" />
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd"
+                                Background="Transparent"
+                                CornerRadius="6"
+                                Margin="2,1"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="CheckMark"
+                                           Grid.Column="0"
+                                           Text="✦"
+                                           Foreground="#FF85B3"
+                                           FontSize="11"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
+                                <ContentPresenter Grid.Column="1"
+                                                  ContentSource="Header"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#38FF85B3" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="AemeathSeparatorStyle" TargetType="Separator">
+            <Setter Property="Margin" Value="8,4" />
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#30FFD6E7" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid x:Name="RootCanvas" Background="{x:Null}">
+        <!-- 顶部浮动气泡（完全点击穿透，避免遮挡聊天内容或输入框） -->
+        <Border x:Name="SpeechBubble"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Center"
+                Margin="6,4,6,0"
+                Padding="11,6,11,6"
+                CornerRadius="10"
+                Background="#EC141220"
+                BorderBrush="#77FF9BC0"
+                BorderThickness="1"
+                Opacity="0"
+                IsHitTestVisible="False"
+                MaxWidth="232">
+            <Border.Effect>
+                <DropShadowEffect Color="#55FF85B3" BlurRadius="12" ShadowDepth="2" Opacity="0.38" />
+            </Border.Effect>
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="BubbleTranslate" Y="6" />
+            </Border.RenderTransform>
+            <TextBlock x:Name="SpeechText"
+                       Text=""
+                       Foreground="#FFF6F9"
+                       FontSize="12"
+                       FontFamily="Microsoft YaHei UI, Segoe UI"
+                       TextWrapping="Wrap"
+                       TextAlignment="Center"
+                       LineHeight="17" />
+        </Border>
+
+        <!-- 小爱透明立绘容器（仅角色区域响应点击、水平轨道微调与右键菜单） -->
+        <Grid x:Name="PetSpriteContainer"
+              Width="88"
+              Height="88"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Bottom"
+              Margin="0,0,0,6"
+              Background="Transparent"
+              Cursor="Hand"
+              MouseLeftButtonDown="OnPetMouseLeftButtonDown"
+              MouseMove="OnPetMouseMove"
+              MouseLeftButtonUp="OnPetMouseLeftButtonUp"
+              MouseRightButtonUp="OnPetMouseRightButtonUp"
+              MouseEnter="OnPetMouseEnter"
+              MouseLeave="OnPetMouseLeave"
+              MouseWheel="OnPetMouseWheel">
+            <Grid.RenderTransformOrigin>0.5,0.92</Grid.RenderTransformOrigin>
+            <Grid.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="PetFlipScale" ScaleX="1" ScaleY="1" />
+                    <ScaleTransform x:Name="PetAnimScale" ScaleX="1" ScaleY="1" />
+                    <RotateTransform x:Name="PetAnimRotate" Angle="0" />
+                    <TranslateTransform x:Name="PetAnimTranslate" X="0" Y="0" />
+                </TransformGroup>
+            </Grid.RenderTransform>
+
+            <Image x:Name="PetImage"
+                   Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   SnapsToDevicePixels="True">
+                <Image.Effect>
+                    <DropShadowEffect x:Name="PetGlowEffect"
+                                      Color="#FF85B3"
+                                      BlurRadius="10"
+                                      ShadowDepth="1"
+                                      Opacity="0.22" />
+                </Image.Effect>
+            </Image>
+        </Grid>
+    </Grid>
+</Window>
