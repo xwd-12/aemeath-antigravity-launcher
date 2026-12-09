@@ -15,9 +15,10 @@ public partial class App : Application
 
         bool isPetMode = e.Args.Any(a => string.Equals(a, "--pet", StringComparison.OrdinalIgnoreCase));
         bool isPetTest = e.Args.Any(a => string.Equals(a, "--pet-test", StringComparison.OrdinalIgnoreCase));
+        bool isEnsureMax = e.Args.Any(a => string.Equals(a, "--ensure-max", StringComparison.OrdinalIgnoreCase));
         if (isPetMode || isPetTest)
         {
-            RunPetCompanionMode(standaloneTest: isPetTest);
+            RunPetCompanionMode(standaloneTest: isPetTest, enforceMaximizeAfterLaunch: isEnsureMax);
             return;
         }
 
@@ -105,7 +106,7 @@ public partial class App : Application
             }
 
             // 后台拉起 Antigravity，与开机动画并行冷启动
-            if (!AntigravityProcessManager.LaunchWithArguments(exePath, passThroughArgs))
+            if (!AntigravityProcessManager.LaunchWithArguments(exePath, passThroughArgs, maximize: config.MaximizeOnLaunch))
             {
                 Shutdown(1);
                 return;
@@ -117,7 +118,7 @@ public partial class App : Application
         mainWindow.Show();
     }
 
-    private void RunPetCompanionMode(bool standaloneTest)
+    private void RunPetCompanionMode(bool standaloneTest, bool enforceMaximizeAfterLaunch)
     {
         _singleInstanceMutex = new Mutex(initiallyOwned: true, PetInstanceMutexName, out bool createdNew);
         if (!createdNew)
@@ -133,7 +134,7 @@ public partial class App : Application
         string rootDir = LauncherConfig.ResolveProjectRoot();
         LauncherConfig config = LauncherConfig.Load(rootDir);
 
-        var petWindow = new PetWindow(rootDir, config, standaloneTest);
+        var petWindow = new PetWindow(rootDir, config, standaloneTest, enforceMaximizeAfterLaunch);
         MainWindow = petWindow;
         petWindow.Show();
     }

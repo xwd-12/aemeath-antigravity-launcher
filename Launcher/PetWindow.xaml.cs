@@ -100,6 +100,7 @@ public partial class PetWindow : Window
     private readonly string _rootDir;
     private readonly LauncherConfig _config;
     private readonly bool _standaloneTest;
+    private double _enforceMaximizeUntilSec;
     private readonly Random _rng = new();
     private readonly PetSoundPlayer _soundPlayer;
     private readonly Dictionary<string, int> _lastLineIdxByPool = new(StringComparer.Ordinal);
@@ -191,11 +192,16 @@ public partial class PetWindow : Window
     private MenuItem? _miSizeMedium;
     private MenuItem? _miSizeLarge;
 
-    public PetWindow(string rootDir, LauncherConfig config, bool standaloneTest = false)
+    public PetWindow(
+        string rootDir,
+        LauncherConfig config,
+        bool standaloneTest = false,
+        bool enforceMaximizeAfterLaunch = false)
     {
         _rootDir = rootDir;
         _config = config;
         _standaloneTest = standaloneTest;
+        _enforceMaximizeUntilSec = enforceMaximizeAfterLaunch && !standaloneTest ? 4.5 : 0.0;
         _soundPlayer = new PetSoundPlayer(rootDir);
         _railPos = Math.Clamp(_config.Pet.RailPos, 0.0, 1.0);
 
@@ -505,6 +511,21 @@ public partial class PetWindow : Window
         {
             SetPetVisible(false);
             return;
+        }
+
+        if (_enforceMaximizeUntilSec > 0.0 && _config.MaximizeOnLaunch)
+        {
+            if (_animClock.Elapsed.TotalSeconds <= _enforceMaximizeUntilSec)
+            {
+                if (!AntigravityProcessManager.IsWindowEffectivelyMaximized(targetHwnd))
+                {
+                    AntigravityProcessManager.EnsureMaximized(targetHwnd, asyncOnly: true);
+                }
+            }
+            else
+            {
+                _enforceMaximizeUntilSec = 0.0;
+            }
         }
 
         NativeMethods.RECT rect;

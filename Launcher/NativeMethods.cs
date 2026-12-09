@@ -26,6 +26,8 @@ internal static class NativeMethods
     public const int WM_DPICHANGED = 0x02E0;
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int MA_NOACTIVATE = 3;
+    public const uint WM_SYSCOMMAND = 0x0112;
+    public const int SC_MAXIMIZE = 0xF030;
 
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 
@@ -122,6 +124,9 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);

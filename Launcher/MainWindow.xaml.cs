@@ -386,18 +386,37 @@ public partial class MainWindow : Window
         };
         _processPollTimer.Tick += (_, _) =>
         {
-            bool timedOut = _bootClock.Elapsed.TotalSeconds >= maxWait;
-            IntPtr targetHwnd = AntigravityProcessManager.FindMainWindowHandle();
-
-            if (targetHwnd != IntPtr.Zero || timedOut)
+            if (_isFadingOut || _isClosing)
             {
-                if (targetHwnd != IntPtr.Zero && _config.MaximizeOnLaunch)
-                {
-                    AntigravityProcessManager.PrepareMaximizedBehindSplash(targetHwnd);
-                }
-                _antigravityReady = true;
                 _processPollTimer?.Stop();
+                return;
+            }
+
+            bool timedOut = _bootClock.Elapsed.TotalSeconds >= maxWait;
+            List<IntPtr> targetHandles = AntigravityProcessManager.FindAllMainWindowHandles();
+
+            if (targetHandles.Count > 0 && _config.MaximizeOnLaunch)
+            {
+                foreach (IntPtr hWnd in targetHandles)
+                {
+                    AntigravityProcessManager.PrepareMaximizedBehindSplash(hWnd);
+                }
+            }
+
+            if (!_antigravityReady && (targetHandles.Count > 0 || timedOut))
+            {
+                _antigravityReady = true;
                 NotifyWebReady();
+
+                // 动画播放期间持续在幕后守护最大化，防止 Electron 加载历史窗口状态后自动弹回小窗口
+                if (_config.MaximizeOnLaunch && _processPollTimer is not null)
+                {
+                    _processPollTimer.Interval = TimeSpan.FromMilliseconds(150);
+                }
+                else
+                {
+                    _processPollTimer?.Stop();
+                }
             }
         };
         _processPollTimer.Start();
@@ -431,6 +450,11 @@ public partial class MainWindow : Window
 
         if (!_isPreview && activateTarget)
         {
+            if (_config.MaximizeOnLaunch)
+            {
+                AntigravityProcessManager.PrepareAllMaximizedBehindSplash();
+            }
+
             IntPtr targetHwnd = AntigravityProcessManager.FindMainWindowHandle();
             if (targetHwnd != IntPtr.Zero)
             {
@@ -438,7 +462,7 @@ public partial class MainWindow : Window
             }
             if (_config.Pet.Enabled)
             {
-                AntigravityProcessManager.TryStartPetCompanion();
+                AntigravityProcessManager.TryStartPetCompanion(enforceMaximizeAfterLaunch: _config.MaximizeOnLaunch);
             }
         }
 
